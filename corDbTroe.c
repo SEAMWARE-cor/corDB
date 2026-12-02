@@ -762,7 +762,8 @@ static bool hasInstanceInWindow(CorDbHistEntity* eP, TroeQueryFilter* fP)
 // -----------------------------------------------------------------------------
 //
 // miniEntity - one instance as the current-state store holds an attribute: { attr: { datasetId: instance } }
-// - the form ldEntityMatchQ and the geo matcher read
+// - the form ldEntityMatchQ and the geo matcher read. A deletion has no value for q (KZ 2026-12-02; the spec
+// is silent): an existence term matches it, no comparison does - "urn:ngsi-ld:null" is only how it is rendered
 //
 static CorNode* miniEntity(const char* attrName, CorDbInstance* iP, CorAlloc* kaP)
 {
@@ -770,6 +771,14 @@ static CorNode* miniEntity(const char* attrName, CorDbInstance* iP, CorAlloc* ka
 
   if (instP == NULL)
     return NULL;
+
+  if (iP->deletedAtNs != 0)
+  {
+    CorNode* valueP = corTreeLookup(instP, "value");
+
+    if (valueP != NULL)
+      corTreeChildRemove(instP, valueP);
+  }
 
   CorNode* entityP = corTreeObject(kaP, NULL);
   CorNode* attrP   = corTreeObject(kaP, attrName);
