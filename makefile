@@ -132,6 +132,12 @@ endif
 GEOMATCH      = $(CORAINE)/src/plugins/shared/geoMatch.c
 
 #
+# The query's matching, ordering and paging are the broker's too (shared/dbEntityQuery.c, which its MongoDB
+# history's timepoint query runs): corDB walks its store and indexes, the shared code judges each entity
+#
+ENTITYQUERY   = $(CORAINE)/src/plugins/shared/dbEntityQuery.c
+
+#
 # DbDriver.tenantRelease - the broker's call to free what a plugin hung on a Tenant, right before the Tenant
 # is freed. corDB registers corDbTenantRelease when the DbDriver.h beside it has the field
 # (COR_DB_TENANT_RELEASE=1); a coraine checkout from before it builds the plugin without - as before,
@@ -153,7 +159,7 @@ ABI_STAMP_SH  = $(CORAINE)/tools/dbAbiStamp.sh
 ABI_PLUGIN    = $(CORAINE)/src/plugins/shared/dbPluginAbi.c
 ABI_OBJECT    = $(OBJDIR)/dbPluginAbi.o
 
-OBJECTS       = $(SOURCES:%.c=$(OBJDIR)/%.o) $(OBJDIR)/geoMatch.o $(ABI_OBJECT)
+OBJECTS       = $(SOURCES:%.c=$(OBJDIR)/%.o) $(OBJDIR)/geoMatch.o $(OBJDIR)/dbEntityQuery.o $(ABI_OBJECT)
 TROE_OBJECTS  = $(OBJDIR)/troe/ramDbRegister.o $(ABI_OBJECT)
 
 #
@@ -163,7 +169,7 @@ TROE_OBJECTS  = $(OBJDIR)/troe/ramDbRegister.o $(ABI_OBJECT)
 #
 RAM_OBJDIR    = $(OBJDIR)/ram
 RAM_SOURCES   = $(filter-out corDbTroe.c corDbTroeWrite.c,$(SOURCES))
-RAM_OBJECTS   = $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.o) $(OBJDIR)/geoMatch.o $(ABI_OBJECT)
+RAM_OBJECTS   = $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.o) $(OBJDIR)/geoMatch.o $(OBJDIR)/dbEntityQuery.o $(ABI_OBJECT)
 
 DEPS          = $(OBJECTS:.o=.d) $(TROE_OBJECTS:.o=.d) $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.d)
 
@@ -185,6 +191,12 @@ else
 ifeq ($(wildcard $(ABI_STAMP_SH)),)
 ifneq ($(MAKECMDGOALS),clean)
 $(error corDB: $(ABI_STAMP_SH) not found - the coraine checkout beside corDB is older than the DB plugin interface stamp)
+endif
+endif
+
+ifeq ($(wildcard $(ENTITYQUERY)),)
+ifneq ($(MAKECMDGOALS),clean)
+$(error corDB: $(ENTITYQUERY) not found - the coraine checkout beside corDB is older than its shared entity query (coraine#664))
 endif
 endif
 
@@ -223,12 +235,16 @@ $(RAM_OBJDIR)/%.o: %.c $(OBJDIR)/.flags
 	$(CC) $(CFLAGS) $(VERSION_DEF) -DCOR_DB_RAM_ONLY=1 -c $< -o $@
 
 #
-# geoMatch.o and dbPluginAbi.o are compiled from the coraine checkout ($(CORAINE)) - which coraine's makefile
+# geoMatch.o, dbEntityQuery.o and dbPluginAbi.o are compiled from the coraine checkout ($(CORAINE)) - which coraine's makefile
 # names, and which may be a worktree that is gone by the next build. -MP gives each header of the .d file a
 # rule of its own; the source gets one here, so a .d naming a checkout that is no more is no error: the
 # object is rebuilt anyway, CORAINE being in the flags
 #
 $(OBJDIR)/geoMatch.o: $(GEOMATCH) $(OBJDIR)/.flags
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo '$<:' >> $(@:.o=.d)
+
+$(OBJDIR)/dbEntityQuery.o: $(ENTITYQUERY) $(OBJDIR)/.flags
 	$(CC) $(CFLAGS) -c $< -o $@
 	@echo '$<:' >> $(@:.o=.d)
 
