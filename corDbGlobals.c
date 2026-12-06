@@ -18,7 +18,11 @@
 //
 char* corDbLockPrefer    = "reads";
 bool  corDbLockWriters   = false;   // --dbLockPrefer writes - set by corDbInit
-char* corDbDir          = NULL;
+#if COR_DB_RAM_ONLY
+char* corDbDir          = NULL;                     // ramDB: no disk
+#else
+char* corDbDir          = "/var/lib/coraine/db";    // corDB: always on disk - ramDB is the store in RAM only
+#endif
 char* corDbSync         = "interval";
 int   corDbSyncInterval = 100;
 int   corDbSnapshotEvery = 64;
@@ -49,7 +53,7 @@ CorArg corDbArgV[] =
 #else
 CorArg corDbArgV[] =
 {
-  { "--dbDir",          "-dbDir",          CorArgString, _vp &corDbDir,          CorArgOpt, NULL,           NULL,  NULL,       "persistent store directory (none: in RAM only)" },
+  { "--dbDir",          "-dbDir",          CorArgString, _vp &corDbDir,          CorArgOpt, _vp "/var/lib/coraine/db", NULL,  NULL, "the store's directory (RAM only: --database ramDB)" },
   { "--dbSync",         "-dbSync",         CorArgString, _vp &corDbSync,         CorArgOpt, _vp "interval", NULL,  NULL,       "interval|request|none - when a write reaches the disk" },
   { "--dbSyncInterval", "-dbSyncInterval", CorArgInt,    _vp &corDbSyncInterval, CorArgOpt, _vp 100,        _vp 1, _vp 60000,  "ms between two syncs of the log" },
   { "--dbSnapshotEvery", "-dbSnapshotEvery", CorArgInt,  _vp &corDbSnapshotEvery, CorArgOpt, _vp 64,         _vp 1, _vp 65536,  "MiB of log after which a tenant is snapshotted" },

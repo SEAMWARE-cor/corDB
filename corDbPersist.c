@@ -2349,33 +2349,17 @@ static bool storageFormat(void)
 
 // -----------------------------------------------------------------------------
 //
-// diskOptionsRefused - an option of the disk given to a store in RAM only (no --dbDir): each one named, true
+// dbDirIsDefault - --dbDir not given (command line, configuration file, environment): its default
 //
-// Refused, not ignored, as ramDB refuses --dbDir - an option it does not have: without a disk they mean
-// nothing, and a --dbSync request taken in silence would promise a durability there is none of. Given is
-// any source - the command line, the configuration file, the environment; a default is not given.
-//
-static bool diskOptionsRefused(void)
+static bool dbDirIsDefault(void)
 {
-  static const char* diskOptionV[] = { "--dbSync", "--dbSyncInterval", "--dbSnapshotEvery", "--dbCompress", NULL };
-  bool               refused       = false;
-
   for (int ix = 0; (corArgInfoV != NULL) && (corArgInfoV[ix].type != CorArgEnd); ix++)
   {
-    if ((corArgInfoV[ix].longName == NULL) || (corArgInfoV[ix].from == CorArgFromDefaultValue))
-      continue;
-
-    for (int dIx = 0; diskOptionV[dIx] != NULL; dIx++)
-    {
-      if (strcmp(corArgInfoV[ix].longName, diskOptionV[dIx]) == 0)
-      {
-        COR_E("corDB: %s without --dbDir - the store is in RAM only, there is no disk for it to act on", diskOptionV[dIx]);
-        refused = true;
-      }
-    }
+    if ((corArgInfoV[ix].longName != NULL) && (strcmp(corArgInfoV[ix].longName, "--dbDir") == 0))
+      return corArgInfoV[ix].from == CorArgFromDefaultValue;
   }
 
-  return refused;
+  return false;
 }
 
 
@@ -2429,8 +2413,14 @@ static bool dirLock(void)
 //
 bool corDbPersistInit(void)
 {
-  if ((corDbDir == NULL) || (corDbDir[0] == 0))
-    return diskOptionsRefused() == false;
+  if (corDbDir == NULL)                                // ramDB: no disk
+    return true;
+
+  if (corDbDir[0] == 0)
+  {
+    COR_E("corDB: --dbDir '' - corDB keeps its store on disk; --database ramDB is the store in RAM only");
+    return false;
+  }
 
   if      (strcmp(corDbSync, "interval") == 0) syncMode = SyncInterval;
   else if (strcmp(corDbSync, "request")  == 0) syncMode = SyncRequest;
@@ -2449,7 +2439,10 @@ bool corDbPersistInit(void)
 
   if (mkdirs(corDbDir) == false)
   {
-    COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
+    if (dbDirIsDefault())
+      COR_E("corDB: --dbDir '%s' (the default): %s - give a --dbDir this user can write to, or --database ramDB for a store in RAM only", corDbDir, strerror(errno));
+    else
+      COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
     return false;
   }
 

@@ -218,12 +218,13 @@ Through the broker: coraine's functional suite run with `-db corDB` (`corTest`),
 
 ## Persistence
 
-In RAM by default. With `--dbDir <directory>` the store survives a restart: every write appends its
+On disk, in `--dbDir` (default `/var/lib/coraine/db`), and it survives a restart: every write appends its
 effect to a log (per tenant, memory-mapped: the record is in the kernel's page cache before the
 response), synced every 100 ms, with a snapshot as the log grows - taken in slices, so a writer waits
 for it a few milliseconds at most. A clean stop loses nothing, and neither does `kill -9`, a crash or
 an OOM kill; a machine that dies, at most the last 100 ms (`--dbSync request`: nothing acknowledged).
 100 000 entities are back in 0.2 s.
+The store in RAM only, a restart starting empty, is `--database ramDB`.
 
 ```console
 coraine --database corDB --dbDir /var/lib/coraine
@@ -231,7 +232,7 @@ coraine --database corDB --dbDir /var/lib/coraine
 
 | Option | Default | |
 |---|---|---|
-| `--dbDir` | none: in RAM only | one subdirectory per tenant: `snap-N.cor`, `log-N.cor` |
+| `--dbDir` | `/var/lib/coraine/db` | one subdirectory per tenant: `snap-N.cor`, `log-N.cor`; one process's at a time ([§ 4b](doc/persistence.md#4b-one---dbdir-one-process)) |
 | `--dbSync` | `interval` | `request`: a write answers once its record is synced; `none`: never synced |
 | `--dbSyncInterval` | 100 | ms |
 | `--dbSnapshotEvery` | 64 | MiB of log (and at least as much as the last snapshot) |
@@ -239,9 +240,10 @@ coraine --database corDB --dbDir /var/lib/coraine
 | `--dbLockPrefer` | `reads` | whom a tenant's store lock lets in first when readers and writers both wait: `writes` (also for `ramDB`). Which is faster is the workload's - coraine's performance.md, "Writes that notify, and which writer the lock lets in first" |
 | `--dbValueIndexes` | none | declared indexes (also for `ramDB`): the attributes expanded (IRIs; a short name is an error), comma-separated, or a JSON array of `{ "attribute", "type"?, "tenant"? }` - [Queries by value](#queries-by-value---declared-indexes) |
 
-`--dbSync`, `--dbSyncInterval`, `--dbSnapshotEvery` and `--dbCompress` act on the disk: given without
-`--dbDir` (on the command line, in the configuration file or in the environment), the broker does not
-start - each one is named. As `ramDB` refuses `--dbDir`, an option it does not have.
+A `--dbDir` that cannot be created stops the start - the default too, for a user who cannot write
+`/var/lib`: `corDB: --dbDir '/var/lib/coraine/db' (the default): Permission denied - give a --dbDir this
+user can write to, or --database ramDB for a store in RAM only`. An empty `--dbDir` is refused, not read
+as "in RAM": that is `ramDB`, which has none of the disk options - `--dbDir` is an unknown option there.
 
 [The design](doc/persistence.md), [how it got here](doc/history/persistence.md); what it costs: coraine's
 [performance](https://github.com/SEAMWARE/coraine/blob/main/doc/performance.md), "corDB on disk".
