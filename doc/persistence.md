@@ -143,6 +143,22 @@ The file is written as a `.tmp`, synced and renamed. A change to the files that 
 misread is a new version, a new line in `formatV` (`corDbPersist.c`) and, if a store in the older
 format is not read as it is, its upgrade step.
 
+## 4b. One `--dbDir`, one process
+
+A process holds its `--dbDir` from the start of its store to its end: `flock(LOCK_EX)` on the
+directory itself (a file in it would be data to the storage format's check, § 4a), taken right after the
+directory is created and before anything in it is read (`corDbPersist.c`, `dirLock`). A second process
+on the same directory - a second broker, or `coraine-import` beside a running broker - does not start:
+`corDB: --dbDir '<dir>' is in use by another process (a broker, or coraine-import) - one --dbDir is one
+process's`, exit code 1. Without it the two appended to the same logs and wrote snapshots over each
+other's: the next start read one process's writes and lost the other's, including writes that had been
+acknowledged.
+
+The kernel releases the lock when the process ends, however it ends - a broker killed with `-9` leaves
+none behind. A lock held by an open file description is inherited by `--daemon`'s child, and the parent
+that exits does not release it. A file system that cannot lock (an NFS mount without a lock manager)
+gets a warning and the store runs without the guard.
+
 ## 5. Writing: a copy into the page cache, group commit on a timer
 
 The open log segment is **mapped** (`mmap`, `MAP_SHARED`) over 1.25 GiB of address space, and the file
