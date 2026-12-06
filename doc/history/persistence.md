@@ -3,6 +3,20 @@
 How the persistence of [the design](../persistence.md) got to what it is: what measuring found, and
 what changed because of it. Newest first.
 
+## 2026-12-06 - always on disk: `--dbDir` defaults to `/var/lib/coraine/db`, one process per directory
+
+`--dbDir` had no default: a corDB without one was in RAM only - the same store as `ramDB`, two ways to
+one thing, and durability had to be asked for. A user who started `--database corDB` on a laptop also
+put the directory wherever they liked, under `$HOME` often, where a desktop's file indexer read every
+snapshot on the broker's cores (coraine's doc/performance.md). Now corDB is always on disk, in
+`/var/lib/coraine/db` unless told otherwise; an empty `--dbDir` is refused; RAM only is `ramDB`. The
+disk options given without `--dbDir` were refused before (`--dbSync without --dbDir - the store is in
+RAM only`); with a directory always there, that check went.
+
+Before the default, the directory got its guard (§ 4b): two processes on one `--dbDir` - two brokers, or
+`coraine-import` beside a broker - had written the same logs and lost an acknowledged write. With a
+default, two brokers started with `--database corDB` would have shared one without anyone choosing it.
+
 ## 2026-10-05 - an attribute update logs the attributes (`ATTRS_PUT`)
 
 Every write logged the whole entity (`ENTITY_PUT`), a PATCH of one attribute too: encoded under the

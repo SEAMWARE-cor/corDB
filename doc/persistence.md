@@ -333,13 +333,15 @@ hypertable) is off, as coraine creates the tables.
 
 | option | default | |
 |---|---|---|
-| `--dbDir <path>` | none: no persistence, as today | the tenants' directories |
+| `--dbDir <path>` | `/var/lib/coraine/db` | the tenants' directories |
 | `--dbSync interval\|request\|none` | `interval` | § 5 |
 | `--dbSyncInterval <ms>` | 100 | |
 | `--dbCompress` | off | the snapshots and the finished segments compressed (zstd), on the snapshot thread; segments roll at 64 MiB instead of 1 GiB; a start reads a compressed store with or without it - § 6a |
 | `--dbSnapshotEvery <MiB of log>` | 64 | and at a clean stop |
 
-No `--dbDir`, no change: a corDB without a directory is the in-RAM store of today, at today's speed.
+corDB is always on disk: `--dbDir` has a default and an empty one is refused. The store in RAM only is
+`ramDB` (`--database ramDB`), the same code built without the disk (`COR_DB_RAM_ONLY`).
+([history](history/persistence.md))
 
 ## 9. Order of work, and how each step is proven
 

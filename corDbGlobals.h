@@ -27,7 +27,7 @@ extern CorArg corDbArgV[];
 //
 // --dbDir, --dbSync, --dbSyncInterval, --dbSnapshotEvery, --dbCompress
 //
-extern char* corDbDir;                                 // NULL: no persistence - the in-RAM store
+extern char* corDbDir;                                 // corDB: the store's directory (default /var/lib/coraine/db); ramDB: NULL
 extern char* corDbSync;                                // interval | request | none
 extern int   corDbSyncInterval;                        // ms
 extern int   corDbSnapshotEvery;                       // MiB of log
