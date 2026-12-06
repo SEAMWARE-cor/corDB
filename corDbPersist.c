@@ -33,6 +33,7 @@
 #include <stdlib.h>                                    // free
 #include <string.h>                                    // strcmp, strerror, strlen
 #include <dirent.h>                                    // opendir, readdir
+#include <sys/file.h>                                  // flock
 #include <sys/mman.h>                                  // mmap, munmap
 #include <sys/stat.h>                                  // mkdir
 #include <time.h>                                      // clock_gettime
@@ -2381,6 +2382,49 @@ static bool diskOptionsRefused(void)
 
 // -----------------------------------------------------------------------------
 //
+// dirLock - --dbDir held by this process for as long as it runs: false if another process holds it
+//
+// Two processes on one --dbDir - two brokers, or coraine-import beside a broker - would each append to the
+// same logs and write snapshots over each other's: the store is lost, and nothing says so. The lock is
+// flock on the directory itself - a file in it would be data to storageFormatHasData - and the kernel lets
+// it go when the process ends, however it ends: a broker killed with -9 leaves no stale lock behind. It is
+// taken before --daemon detaches or after it, either way: a lock held by an open file description is the
+// child's too, and the parent that exits does not release it.
+//
+// A file system that cannot lock (an NFS mount without a lock manager) is a warning, not a refusal: the
+// store still works there, only without the guard.
+//
+static int dirLockFd = -1;
+
+static bool dirLock(void)
+{
+  dirLockFd = open(corDbDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+  if (dirLockFd == -1)
+  {
+    COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
+    return false;
+  }
+
+  if (flock(dirLockFd, LOCK_EX | LOCK_NB) == 0)
+    return true;
+
+  if (errno == EWOULDBLOCK)
+  {
+    COR_E("corDB: --dbDir '%s' is in use by another process (a broker, or coraine-import) - one --dbDir is one process's", corDbDir);
+    close(dirLockFd);
+    dirLockFd = -1;
+    return false;
+  }
+
+  COR_W("corDB: --dbDir '%s' could not be locked (%s) - nothing keeps a second process from using it too", corDbDir, strerror(errno));
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistInit -
 //
 bool corDbPersistInit(void)
@@ -2408,6 +2452,9 @@ bool corDbPersistInit(void)
     COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
     return false;
   }
+
+  if (dirLock() == false)
+    return false;
 
   //
   // Before anything in it is read or written: a store in a newer format is left as it is
@@ -3816,6 +3863,12 @@ void corDbPersistClose(void)
   reapFree(reapList);                                  // released, and no walk ended since: none runs now
   reapList = NULL;
   COR_I("corDB: logs written and synced");
+
+  if (dirLockFd != -1)                                 // the logs are closed: --dbDir is free for the next process
+  {
+    close(dirLockFd);
+    dirLockFd = -1;
+  }
 }
 
 
