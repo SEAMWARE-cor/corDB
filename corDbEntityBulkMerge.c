@@ -18,11 +18,13 @@
 //
 
 #include <stddef.h>                                       // NULL
+#include <stdint.h>                                       // int64_t
 #include <string.h>                                       // strcmp
 
-#include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
+#include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbEntityCopy, corDbEntityCopyFinish, corDbFullView
 #include "corDB/corDbIndex.h"                         // corDbIndexLookup, corDbIndexChanged
 #include <stdlib.h>                                       // calloc, free
+#include "corAlloc/corAlloc.h"                            // corAlloc
 #include "corTree/corTreeFree.h"                          // corTreeFree
 #include "corTree/corTreeChildReplace.h"                  // corTreeChildReplace
 #include "corTree/corTreeBuilder.h"                       // corTreeChildAdd, corTreeChildRemove
@@ -68,46 +70,81 @@ static CorNode* liveById(CorNode* entities, const char* id)
 // Each slot gets a request-arena clone of the live entity, or stays NULL when
 // no such entity exists. Same-id fragments share one clone.
 //
+// Copied under the read lock, their inherited times put back after it - corDbEntityRetrieve's two steps
+// (corDbEntityCopy, corDbEntityCopyFinish): the lock is held for the copies only. A batch update reads
+// its entities here, all under one read lock where it took the lock once per entity (coraine
+// dbEntitiesRetrieve).
+//
 int corDbEntityBulkRetrieve(Tenant* tenantP, CorNode* fragmentsArr, CorNode** targetsV)
 {
-  COR_DB_READ(tenantP);
-
   if (fragmentsArr == NULL || fragmentsArr->type != CorArray)
     return DB_ERR;
 
-  CorNode*    entities = corDbEntities(tenantP);
-  CorDbStore* storeP   = corDbStoreOf(tenantP);
-  bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);
+  int n = 0;
+  for (CorNode* fragP = fragmentsArr->value.head; fragP != NULL; fragP = fragP->next)
+    n++;
+
+  if (n == 0)
+    return DB_OK;
+
+  //
+  // Before the lock: each slot's id, and the first slot of the same id (-1: it is the first) - the
+  // slots of one id share that slot's copy
+  //
+  const char** idV        = (const char**) corAlloc(&corRest.kalloc, sizeof(char*)   * n);
+  int*         firstV     = (int*)         corAlloc(&corRest.kalloc, sizeof(int)     * n);
+  int64_t*     createdAtV = (int64_t*)     corAlloc(&corRest.kalloc, sizeof(int64_t) * n);
 
   int k = 0;
   for (CorNode* fragP = fragmentsArr->value.head; fragP != NULL; fragP = fragP->next, k++)
   {
-    if (targetsV[k] != NULL)
-      continue;
-
     CorNode* idP = corTreeLookup(fragP, "id");
-    if (idP == NULL || idP->type != CorString)
-      continue;
 
-    //
-    // One hop via the id index - liveById walked the whole store for every entity of the batch
-    // (the walk stays for a store with no index)
-    //
-    CorNode* live = indexed ? corDbIndexLookup(storeP, idP->value.s) : liveById(entities, idP->value.s);
-    if (live == NULL)
-      continue;  // slot stays NULL -> DB_NOT_FOUND in the broker
+    idV[k]        = ((targetsV[k] == NULL) && (idP != NULL) && (idP->type == CorString)) ? idP->value.s : NULL;
+    firstV[k]     = -1;
+    createdAtV[k] = 0;
 
-    CorNode* shared = corDbTreeOut(corRest.kallocP, live, 0);   // every time in place, as the merge reads them
-
-    int j = 0;
-    for (CorNode* f2 = fragmentsArr->value.head; f2 != NULL; f2 = f2->next, j++)
+    for (int j = 0; (j < k) && (idV[k] != NULL); j++)
     {
-      if (targetsV[j] != NULL)
-        continue;
-      CorNode* id2 = corTreeLookup(f2, "id");
-      if (id2 != NULL && id2->type == CorString && strcmp(id2->value.s, idP->value.s) == 0)
-        targetsV[j] = shared;
+      if ((idV[j] != NULL) && (strcmp(idV[j], idV[k]) == 0))
+      {
+        firstV[k] = j;
+        break;
+      }
     }
+  }
+
+  //
+  // Under the read lock: an id-index hop and a copy per id (the walk stays for a store with no index)
+  //
+  {
+    COR_DB_READ(tenantP);
+
+    CorNode*    entities = corDbEntities(tenantP);
+    CorDbStore* storeP   = corDbStoreOf(tenantP);
+    bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);
+
+    for (k = 0; k < n; k++)
+    {
+      if ((idV[k] == NULL) || (firstV[k] != -1))
+        continue;
+
+      CorNode* live = indexed ? corDbIndexLookup(storeP, idV[k]) : liveById(entities, idV[k]);
+
+      if (live != NULL)                              // else the slot stays NULL -> DB_NOT_FOUND in the broker
+        targetsV[k] = corDbEntityCopy(corRest.kallocP, live, &createdAtV[k]);
+    }
+  }
+
+  //
+  // After it: every time in place, as the merge reads them; the slots of an id already copied share it
+  //
+  for (k = 0; k < n; k++)
+  {
+    if (firstV[k] != -1)
+      targetsV[k] = targetsV[firstV[k]];
+    else if (idV[k] != NULL)
+      corDbEntityCopyFinish(corRest.kallocP, targetsV[k], createdAtV[k]);
   }
 
   return DB_OK;
