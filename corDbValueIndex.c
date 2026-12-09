@@ -33,6 +33,7 @@
 #include "corNgsild/LdQ.h"                           // LdQNode, LdQTerm
 #include "corNgsild/LdVocab.h"                       // LD_VOCAB_CREATED_AT, LD_VOCAB_MODIFIED_AT, LD_VOCAB_EXPIRES_AT
 #include "corNgsild/ldCheckDateTime.h"               // ldIsoToNanoseconds
+#include "corNgsild/ldTemporalValue.h"               // ldTemporalValueParse, LdTemporalTime
 
 #include "corDB/corDbIndexes.h"                      // corDbIndexesCovering, corDbIndexesMax, CorDbIndexDecl
 #include "corDB/corDbValueIndex.h"                   // Own interface
@@ -1200,6 +1201,7 @@ static bool termSet(CorDbValueIndex* vxP, char** typeV, LdQTerm* tP, CandSet* se
 
   double  n  = 0;
   bool    ok = true;
+  int64_t dayNs;
 
   if (tP->valueType == LdQNumber)
     n = tP->value.n;
@@ -1227,10 +1229,16 @@ static bool termSet(CorDbValueIndex* vxP, char** typeV, LdQTerm* tP, CandSet* se
         case LdQDateTime: n  = (double) ldIsoToNanoseconds(item);     ok = rangeTake(dP, KIND_NUMBER, n, n, NULL, NULL, setP); break;
         case LdQString:
           ok = rangeTake(dP, KIND_STRING, 0, 0, item, item, setP);
-          // a quoted DateTime (quotedTimeV): a string - and a time, whose values are number entries
+          // a quoted Date or DateTime (quotedTimeV): a string - and a time, whose values are number entries; a
+          // Time: a string - and a TemporalProperty's time of day, a number entry too
           if ((ok == true) && (tP->value.list.quotedTimeV != NULL) && tP->value.list.quotedTimeV[ix])
           {
             n  = (double) ldIsoToNanoseconds(item);
+            ok = rangeTake(dP, KIND_NUMBER, n, n, NULL, NULL, setP);
+          }
+          else if ((ok == true) && (ldTemporalValueParse(LdTemporalTime, item, &dayNs) == true))
+          {
+            n  = (double) dayNs;
             ok = rangeTake(dP, KIND_NUMBER, n, n, NULL, NULL, setP);
           }
           break;
@@ -1269,12 +1277,13 @@ static bool termSet(CorDbValueIndex* vxP, char** typeV, LdQTerm* tP, CandSet* se
   }
 
   //
-  // A quoted DateTime (LdQTerm::quotedTime): a string - its string entries taken above - and a time: values stored
-  // as a time (a DateTime) are number entries. Both sets are candidates; the matcher decides per value.
+  // A quoted Date or DateTime (LdQTerm::quotedTime): a string - its string entries taken above - and a time: values
+  // stored as a time are number entries. A Time (LdQTerm::timeOfDay): a string, and a TemporalProperty's time of day,
+  // a number entry too. Both sets are candidates; the matcher decides per value.
   //
-  if ((ok == true) && (tP->valueType == LdQString) && (tP->quotedTime == true))
+  if ((ok == true) && (tP->valueType == LdQString) && ((tP->quotedTime == true) || (tP->timeOfDay == true)))
   {
-    double t = (double) tP->quotedNs;
+    double t = (double) ((tP->quotedTime == true) ? tP->quotedNs : tP->timeOfDayNs);
 
     if      (tP->op == LdQEqual)                                   ok = rangeTake(dP, KIND_NUMBER, t, t, NULL, NULL, setP);
     else if ((tP->op == LdQGreater) || (tP->op == LdQGreaterEq))  ok = rangeTake(dP, KIND_NUMBER, t, INFINITY, NULL, NULL, setP);
