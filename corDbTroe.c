@@ -31,6 +31,7 @@
 #include "corNgsild/LdQ.h"               // LdQNode, LdQTerm
 #include "corNgsild/ldCheckDateTime.h"                 // ldIsoToNanoseconds
 #include "corNgsild/ldSysTimestamp.h"                  // ldSysTimestampToIso
+#include "corNgsild/ldTemporalValue.h"                  // ldTemporalFormFromStore, ldTemporalKeyName, ldTemporalValueRender
 #include "corNgsild/ldTermId.h"                        // ldNodeRename
 
 #include "db/DbQueryFilter.h"            // DbQueryFilter
@@ -84,6 +85,7 @@ static const char* valueMember(CorNode* instanceP)
   if (strcmp(t, "LanguageProperty") == 0)  return "languageMap";
   if (strcmp(t, "VocabProperty") == 0)     return "vocab";
   if (strcmp(t, "JsonProperty") == 0)      return "json";
+  if (strcmp(t, "TemporalProperty") == 0)  return "dateTimeValue";   // or dateValue, timeValue: its form (toApi)
   if (strcmp(t, "ListProperty") == 0)      return "valueList";
   if (strcmp(t, "ListRelationship") == 0)  return "objectList";
 
@@ -124,6 +126,33 @@ static void isoMember(CorNode* nodeP, CorAlloc* kaP)
 static void toApi(CorNode* instanceP, CorAlloc* kaP)
 {
   const char* member = valueMember(instanceP);
+  CorNode*    formP  = NULL;
+
+  //
+  // A user-defined TemporalProperty: its time an int64 of nanoseconds, its form the store-only member "@form" -
+  // the key the time is rendered under and the text it is rendered as; "@form" itself is left out
+  //
+  if (strcmp(member, "dateTimeValue") == 0)
+  {
+    formP = corTreeLookup(instanceP, "@form");
+
+    LdTemporalForm form   = ldTemporalFormFromStore(formP);
+    CorNode*       valueP = corTreeLookup(instanceP, "value");
+
+    member = ldTemporalKeyName(form);
+
+    if ((valueP != NULL) && (valueP->type == CorInt))
+    {
+      char* text = (char*) corAlloc(kaP, 40);
+
+      ldTemporalValueRender(form, valueP->value.i, text);
+      valueP->type    = CorString;
+      valueP->value.s = text;
+    }
+
+    if (formP != NULL)
+      corTreeChildRemove(instanceP, formP);
+  }
 
   for (CorNode* nP = instanceP->value.head; nP != NULL; nP = nP->next)
   {

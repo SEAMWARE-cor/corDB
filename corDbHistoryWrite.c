@@ -435,7 +435,7 @@ static CorNode* tombstone(CorNode* deletedInstanceP, uint64_t atNs, CorAlloc* ka
     return NULL;
 
   // The store keeps an attribute's type in the node (CorNode.kind): a stored instance has no "type" member
-  if ((deletedInstanceP != NULL) && (deletedInstanceP->kind >= LdAttrProperty) && (deletedInstanceP->kind <= LdAttrJsonProperty))
+  if ((deletedInstanceP != NULL) && (deletedInstanceP->kind >= LdAttrProperty) && (deletedInstanceP->kind <= LdAttrTemporalProperty))
     corTreeChildAdd(tP, corTreeString(kaP, "type", ldAttrTypeToString((LdAttrType) deletedInstanceP->kind)));
   else if ((typeP != NULL) && (typeP->type == CorString))
     corTreeChildAdd(tP, corTreeString(kaP, "type", typeP->value.s));
