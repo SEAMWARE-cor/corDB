@@ -607,7 +607,7 @@ static const char* tombstoneType(CorDbHistEntity* eP, const char* attrName, CorN
 {
   CorNode* typeP = corTreeLookup(srcP, "type");
 
-  if ((srcP->kind >= LdAttrProperty) && (srcP->kind <= LdAttrJsonProperty))
+  if ((srcP->kind >= LdAttrProperty) && (srcP->kind <= LdAttrTemporalProperty))
     return ldAttrTypeToString((LdAttrType) srcP->kind);
   if ((typeP != NULL) && (typeP->type == CorString))
     return typeP->value.s;
@@ -619,7 +619,7 @@ static const char* tombstoneType(CorDbHistEntity* eP, const char* attrName, CorN
   {
     typeP = corTreeLookup(lastP, "type");
 
-    if ((lastP->kind >= LdAttrProperty) && (lastP->kind <= LdAttrJsonProperty))
+    if ((lastP->kind >= LdAttrProperty) && (lastP->kind <= LdAttrTemporalProperty))
       return ldAttrTypeToString((LdAttrType) lastP->kind);
     if ((typeP != NULL) && (typeP->type == CorString))
       return typeP->value.s;
