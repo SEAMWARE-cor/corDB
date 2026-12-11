@@ -63,6 +63,7 @@ extern CorNode* corDbTreeOut(CorAlloc* kaP, CorNode* storeP, int64_t entityCreat
 //
 extern CorNode* corDbEntityCopy(CorAlloc* kaP, CorNode* storeP, int64_t* createdAtP);
 extern void     corDbEntityCopyFinish(CorAlloc* kaP, CorNode* copyP, int64_t createdAt);
+extern void     corDbEntityCopyFinishNoAttrTimes(CorAlloc* kaP, CorNode* copyP, int64_t createdAt);
 
 
 
