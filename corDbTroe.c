@@ -27,7 +27,7 @@
 #include "corAlloc/corAlloc.h"                         // corAlloc
 #include "corRest/CorRestState.h"                      // corRest
 #include "corNgsild/LdGeoRel.h"          // LdGeoRel
-#include "corNgsild/ldEntityMatch.h"     // ldEntityMatchQ
+#include "corNgsild/ldEntityMatch.h"     // ldEntityMatchQ, ldEntityMatchSelectors
 #include "corNgsild/LdQ.h"               // LdQNode, LdQTerm
 #include "corNgsild/ldCheckDateTime.h"                 // ldIsoToNanoseconds
 #include "corNgsild/ldSysTimestamp.h"                  // ldSysTimestampToIso
@@ -1062,6 +1062,22 @@ static bool entitySelected(CorDbHistEntity* eP, TroeQueryFilter* fP, regex_t* pa
 
   if ((patternP != NULL) && (regexec(patternP, eP->id, 0, NULL, 0) != 0))
     return false;
+
+#ifdef TROE_FILTER_SELECTORS
+  //
+  // Several EntitySelectors (a POST Query, § 5.2.6.6.3): one of them matches - the entity's types as its last state has them
+  //
+  if (fP->selectorCount > 0)
+  {
+    CorNode* typeP = corTreeArray(corRest.kallocP, "type");
+
+    for (int i = 0; i < eP->typeN; i++)
+      corTreeChildAdd(typeP, corTreeString(corRest.kallocP, NULL, eP->typeV[i]));
+
+    if (ldEntityMatchSelectors(eP->id, typeP, fP->selectorV, fP->selectorCount) == false)
+      return false;
+  }
+#endif
 
   return true;
 }
