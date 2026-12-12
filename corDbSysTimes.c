@@ -17,6 +17,7 @@
 #include "corNgsild/CorTerm.h"                        // CorTermCreatedAt, CorTermModifiedAt, CorTermType
 
 #include "corNgsild/ldTypes.h"                         // ldAttrTypeFromString, ldAttrTypeToString, LdAttrNone
+#include "corNgsild/ldTermId.h"                        // ldTreeStampCanonical
 #include "corDB/corDbSysTimes.h"                      // Own interface
 
 
@@ -559,11 +560,8 @@ void corDbEntityCopyFinish(CorAlloc* kaP, CorNode* copyP, int64_t createdAt)
 // An entity (entityCreatedAt 0) is level 0 - its createdAt the one its objects inherit. An attribute
 // (its dataset wrapper) is level 1, 'entityCreatedAt' its entity's.
 //
-CorNode* corDbTreeIn(CorNode* srcP, int64_t entityCreatedAt)
+static CorNode* treeInAny(CorNode* srcP, int64_t entityCreatedAt)
 {
-  if ((srcP->type != CorObject) && (srcP->type != CorArray))
-    return corTreeClone(NULL, srcP);
-
   if (entityCreatedAt == 0)
   {
     int64_t createdAt = memberTime(srcP, "createdAt");
@@ -575,6 +573,24 @@ CorNode* corDbTreeIn(CorNode* srcP, int64_t entityCreatedAt)
   }
 
   return treeIn(srcP, entityCreatedAt, false, 1);
+}
+
+//
+// The store's tree is stamped (ldTreeStampCanonical) as it goes in, before anyone else sees it: every read copies
+// the term ids with the tree (corTreeClone keeps them) and stamps only what has none - each read stamped them all
+// again, a core-context lookup by name for every member, 3 % of a query's page.
+//
+CorNode* corDbTreeIn(CorNode* srcP, int64_t entityCreatedAt)
+{
+  if ((srcP->type != CorObject) && (srcP->type != CorArray))
+    return corTreeClone(NULL, srcP);
+
+  CorNode* storeP = treeInAny(srcP, entityCreatedAt);
+
+  if (storeP != NULL)
+    ldTreeStampCanonical(storeP);
+
+  return storeP;
 }
 
 CorNode* corDbTreeOut(CorAlloc* kaP, CorNode* storeP, int64_t entityCreatedAt)
