@@ -508,7 +508,7 @@ static CorNode* entityOut(CorAlloc* kaP, CorNode* storeP, int64_t createdAt)
 // timesPut - a copy made with corTreeClone (the marks copied too): every marked object's times put back,
 // the marks cleared
 //
-static void timesPut(CorAlloc* kaP, CorNode* nodeP, int64_t entityCreatedAt)
+static void timesPut(CorAlloc* kaP, CorNode* nodeP, int64_t entityCreatedAt, bool attrTimes)
 {
   for (CorNode* mP = nodeP->value.head; mP != NULL; mP = mP->next)
   {
@@ -517,12 +517,16 @@ static void timesPut(CorAlloc* kaP, CorNode* nodeP, int64_t entityCreatedAt)
     // bits, 0xF0); one without them (a store rebuilt from its files) is walked, and finds nothing
     //
     if (((mP->type == CorObject) || (mP->type == CorArray)) && ((mP->flags & 0xF0) == 0))
-      timesPut(kaP, mP, entityCreatedAt);
+      timesPut(kaP, mP, entityCreatedAt, attrTimes);
   }
 
   if (((nodeP->flags & INHERITS) != 0) || (nodeP->kind != 0))
   {
-    timesBack(kaP, nodeP, nodeP, &entityCreatedAt);
+    if (attrTimes == true)
+      timesBack(kaP, nodeP, nodeP, &entityCreatedAt);
+    else if (nodeP->kind != 0)
+      typeBack(kaP, nodeP, nodeP->kind);             // the type, always: it is the user's
+
     nodeP->flags &= ~INHERITS;
   }
 }
@@ -548,7 +552,32 @@ CorNode* corDbEntityCopy(CorAlloc* kaP, CorNode* storeP, int64_t* createdAtP)
 void corDbEntityCopyFinish(CorAlloc* kaP, CorNode* copyP, int64_t createdAt)
 {
   if ((copyP != NULL) && (createdAt != 0))
-    timesPut(kaP, copyP, createdAt);
+    timesPut(kaP, copyP, createdAt, true);
+}
+
+//
+// corDbEntityCopyFinishNoAttrTimes - corDbEntityCopyFinish for a reader that shows no system times below the entity
+// (DbQueryFilter.noAttrTimes): the types put back, and the entity's own times, but no attribute's or sub-attribute's
+// createdAt / modifiedAt - the render stripped every one of them again (ldStripSysAttrs), 12 % of a query's page.
+// An object that has its own times in the store (written after its entity was created) keeps them: what it carries
+// is copied as it is.
+//
+void corDbEntityCopyFinishNoAttrTimes(CorAlloc* kaP, CorNode* copyP, int64_t createdAt)
+{
+  if ((copyP == NULL) || (createdAt == 0))
+    return;
+
+  for (CorNode* mP = copyP->value.head; mP != NULL; mP = mP->next)
+  {
+    if (((mP->type == CorObject) || (mP->type == CorArray)) && ((mP->flags & 0xF0) == 0))
+      timesPut(kaP, mP, createdAt, false);
+  }
+
+  if (((copyP->flags & INHERITS) != 0) || (copyP->kind != 0))
+  {
+    timesBack(kaP, copyP, copyP, &createdAt);
+    copyP->flags &= ~INHERITS;
+  }
 }
 
 

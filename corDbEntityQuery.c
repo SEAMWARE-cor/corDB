@@ -505,10 +505,19 @@ static int finish(int r, DbQueryFilter* filterP, CorNode** arrayPP, int64_t* cre
     return r;
 #endif
 
+#ifdef DB_QUERY_FILTER_NO_ATTR_TIMES
+  bool noAttrTimes = (filterP != NULL) && filterP->noAttrTimes;
+#else
+  bool noAttrTimes = false;
+#endif
+
   int j = 0;
   for (CorNode* eP = (*arrayPP)->value.head; eP != NULL; eP = eP->next, j++)
   {
-    corDbEntityCopyFinish(corRest.kallocP, eP, createdAtV[j]);
+    if (noAttrTimes == true)
+      corDbEntityCopyFinishNoAttrTimes(corRest.kallocP, eP, createdAtV[j]);
+    else
+      corDbEntityCopyFinish(corRest.kallocP, eP, createdAtV[j]);
 
     if (distV[j] >= 0)
       corTreeChildAdd(eP, corTreeFloat(corRest.kallocP, "geoDistance", distV[j]));
