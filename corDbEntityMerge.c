@@ -33,7 +33,7 @@
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_INVALID_GEOMETRY, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "shared/geoMatch.h"                          // geoEntityValidateAttrs
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexChanged
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -339,16 +339,22 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
   if (corDbStoreWriteRefused(tenantP) == true)          // the broker is paused: nothing is touched
     return DB_ERR;
 
-  COR_DB_WRITE(tenantP);
+  //
+  // Re-validate the GeoProperty values the write changed, before it touches the store and outside the write
+  // lock (mergedEntity is the caller's copy). A PATCH/merge fragment that omits the attribute type is
+  // validated as a plain Property (geo check skipped), so a wholesale-replaced GeoProperty value such as
+  // {"type":"Polygon"} (no coordinates) would slip through and persist as broken geometry. Same
+  // DB_INVALID_GEOMETRY -> 400 contract as create. Only the attributes in the report: the others are as
+  // valid as when they were written, and parsing every GeoProperty of the entity on every write of it cost
+  // 40 % of a one-attribute PATCH of an entity with a location (2026-12-13).
+  //
+  const char* names[64];
+  int         nameN = corDbMergedNames(reportP, names, 64);   // -1: too many to list - every attribute
 
-  // Re-validate the GeoProperty values of the COMPLETE merged entity before it
-  // touches the store. A PATCH/merge fragment that omits the attribute type is
-  // validated as a plain Property (geo check skipped), so a wholesale-replaced
-  // GeoProperty value such as {"type":"Polygon"} (no coordinates) would slip
-  // through and persist as broken geometry. Same DB_INVALID_GEOMETRY → 400
-  // contract as create.
-  if (!geoEntityValidate(mergedEntity))
+  if (!geoEntityValidateAttrs(mergedEntity, names, nameN))
     return DB_INVALID_GEOMETRY;
+
+  COR_DB_WRITE(tenantP);
 
   CorNode* entities = corDbEntities(tenantP);
 
@@ -371,11 +377,7 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
     {
       applyPrepared(eP, prepP, reportP);
       corDbPersistMerged(corDbLockedStore->persistP, eP, reportP);
-
-      const char* names[64];
-      int         n = corDbMergedNames(reportP, names, 64);
-
-      corDbIndexChanged(corDbLockedStore, eP, names, n);   // what the type and value indexes hold of it
+      corDbIndexChanged(corDbLockedStore, eP, names, nameN);   // what the type and value indexes hold of it
       corDbHistoryMerged(corDbLockedStore, eP, reportP, corRest.kallocP);
       return DB_OK;
     }
