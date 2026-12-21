@@ -6,7 +6,7 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
-// Discovery § 5.7.8 / § 5.7.9 / § 5.7.10:
+// Discovery § 10.6.6 / § 10.6.7 / § 10.6.8:
 // aggregate distinct attribute names across all locally stored entities,
 // plus (on details) the entity-type names they appear on, attribute types
 // seen and instance counts.

@@ -231,7 +231,7 @@ static bool datasetWanted(TroeQueryFilter* fP, const char* datasetId)
 
 // -----------------------------------------------------------------------------
 //
-// Axis - the timestamp ?timeproperty filters and orders on (§ 4.11, default observedAt)
+// Axis - the timestamp ?timeproperty filters and orders on (§ 7.2.6, default observedAt)
 //
 // createdAt is the time of the instances that CREATED their attribute, deletedAt the time of the
 // tombstones: an instance has those only when it is one; modifiedAt and observedAt are every instance's.
@@ -274,7 +274,7 @@ static uint64_t axisNs(CorDbInstance* iP, Axis axis)
 
 // -----------------------------------------------------------------------------
 //
-// Window - ?timerel on the axis (§ 4.11): before is exclusive, after inclusive, between [timeAt, endTimeAt)
+// Window - ?timerel on the axis (§ 7.2.6): before is exclusive, after inclusive, between [timeAt, endTimeAt)
 //
 // An instance without the axis' timestamp is in no window - and, with no window, after every instance
 // that has one, in either direction.

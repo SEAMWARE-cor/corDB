@@ -824,7 +824,7 @@ static void attrUnlink(CorDbHistEntity* eP, CorDbHistAttr* aP)
 // -----------------------------------------------------------------------------
 //
 // corDbHistoryEntityRemove - an entity's whole history gone from the index (the temporal API's
-// delete, § 5.6.16 - not a deletion of the entity, which history records)
+// delete, § 11.2.7 - not a deletion of the entity, which history records)
 //
 void corDbHistoryEntityRemove(CorDbHistory* hP, CorDbHistEntity* eP)
 {

@@ -9,7 +9,7 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
-// The broker's @context store (§ 5.13: hosted, cached and implicitly created @contexts) - the DbDriver's
+// The broker's @context store (§ 13: hosted, cached and implicitly created @contexts) - the DbDriver's
 // context functions. Broker-wide, not per tenant: a document collection of the default tenant,
 // "jsonldContexts", one document { id, url, kind, body } per @context - persisted with that tenant's log.
 //

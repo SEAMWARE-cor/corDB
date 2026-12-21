@@ -248,7 +248,7 @@ extern CorNode* corDbHistoryInstanceDecode(CorDbInstance* iP, CorAlloc* kaP);
 
 // -----------------------------------------------------------------------------
 //
-// The temporal API's own writes (§ 5.6.12-16), on the index (corDbTroeWrite.c logs them):
+// The temporal API's own writes (§ 11.2), on the index (corDbTroeWrite.c logs them):
 //
 //   corDbHistoryAttrLookup         the entity's history of one attribute, NULL: none
 //   corDbHistoryEntityRemove       an entity's whole history

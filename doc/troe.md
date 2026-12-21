@@ -98,7 +98,7 @@ The correction path: history otherwise comes in from current state (§ 1).
 
 | request | |
 |---|---|
-| `POST /temporal/entities` | create - or, the entity there already, append (§ 5.6.11.4: 204); its types the list given |
+| `POST /temporal/entities` | create - or, the entity there already, append (§ 11.2.2.4: 204); its types the list given |
 | `POST /temporal/entities/{id}/attrs` | append; new type names added to the entity's (§ 11.2.3.4) |
 | `DELETE /temporal/entities/{id}` | the entity's whole history |
 | `DELETE /temporal/entities/{id}/attrs/{attr}` | the default instances, one `datasetId`'s, or all (`deleteAll`) |

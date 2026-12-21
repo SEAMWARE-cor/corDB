@@ -6,9 +6,9 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
-// The temporal API's own writes (`--troe corDB`): create and add history (§ 5.6.11, § 5.6.12), delete
-// an entity's or an attribute's (§ 5.6.16, § 5.6.13), modify and delete one instance (§ 5.6.14,
-// § 5.6.15) - the correction path; history otherwise comes in from current state (corDbHistoryWrite.c),
+// The temporal API's own writes (`--troe corDB`): create and add history (§ 11.2.2, § 11.2.3), delete
+// an entity's or an attribute's (§ 11.2.7, § 11.2.4), modify and delete one instance (§ 11.2.5,
+// § 11.2.6) - the correction path; history otherwise comes in from current state (corDbHistoryWrite.c),
 // or from another store (corDbTroeHistoryImport - coraine-import).
 //
 // Under the history mutex, what the writes have queued applied first. Every change is a record of the
@@ -130,7 +130,7 @@ static bool isAttributeMember(CorNode* nP)
 // storeForm - an instance as the API gives it, as the store keeps it (the form a history record holds):
 // one-attribute entity through ldApiEntityToDbModel - "object" / "languageMap" / ... become "value",
 // timestamps nanoseconds. The datasetId comes back separately (NULL: the default instance); a supplied
-// instanceId is dropped (it is the system's to give, § 5.6.11).
+// instanceId is dropped (it is the system's to give, § 11.2.2).
 //
 static CorNode* storeForm(const char* attrName, CorNode* apiInstanceP, const char** datasetIdP, CorAlloc* kaP)
 {
@@ -282,7 +282,7 @@ static const char* typeOf(CorNode* rootP)
 
 // -----------------------------------------------------------------------------
 //
-// corDbTroeCreate - POST /temporal/entities: create, or - the entity there already - append (§ 5.6.11.4)
+// corDbTroeCreate - POST /temporal/entities: create, or - the entity there already - append (§ 11.2.2.4)
 //
 int corDbTroeCreate(Tenant* tenantP, CorNode* rootP)
 {
@@ -456,7 +456,7 @@ static CorNode* instanceOf(CorNode* bodyP)
 
 // -----------------------------------------------------------------------------
 //
-// corDbTroeInstanceModify - PATCH /temporal/entities/{id}/attrs/{attr}/{instanceId} (§ 5.6.14)
+// corDbTroeInstanceModify - PATCH /temporal/entities/{id}/attrs/{attr}/{instanceId} (§ 11.2.5)
 //
 // The value replaced, observedAt if one is given, modifiedAt now; the rest of the instance - its
 // type, createdAt, instanceId - kept.
@@ -529,7 +529,7 @@ int corDbTroeInstanceModify(Tenant* tenantP, const char* entityId, const char* a
 
 // -----------------------------------------------------------------------------
 //
-// corDbTroeInstanceDelete - DELETE /temporal/entities/{id}/attrs/{attr}/{instanceId} (§ 5.6.15)
+// corDbTroeInstanceDelete - DELETE /temporal/entities/{id}/attrs/{attr}/{instanceId} (§ 11.2.6)
 //
 int corDbTroeInstanceDelete(Tenant* tenantP, const char* entityId, const char* attrName, const char* instanceId)
 {
