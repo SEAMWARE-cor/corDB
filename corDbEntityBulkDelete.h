@@ -16,7 +16,7 @@
 
 // -----------------------------------------------------------------------------
 //
-// corDbEntityBulkDelete - Batch Delete (§ 5.6.11) for corDB.
+// corDbEntityBulkDelete - Batch Delete (§ 10.3.6) for corDB.
 //
 // Walks idV, for each id: finds the stored entity, clones it into the
 // request arena for snapshotsV, removes from the store, sets

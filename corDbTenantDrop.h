@@ -17,7 +17,7 @@
 //
 // corDbTenantDrop - a tenant emptied and forgotten: its entities, subscriptions, registrations, documents
 // and history freed, its log closed and its directory deleted (with --dbDir). The broker drops a
-// Snapshot's tenant with it (§ 5.16, a snapshot deleted or purged). A later use of the tenant's name finds
+// Snapshot's tenant with it (§ 16, a snapshot deleted or purged). A later use of the tenant's name finds
 // a new, empty store. DB_OK.
 //
 extern int corDbTenantDrop(Tenant* tenantP);

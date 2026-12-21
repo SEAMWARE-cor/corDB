@@ -423,7 +423,7 @@ static void instanceAppend(CorDbStore* storeP, HistCtx* eP, const char* attrName
 // -----------------------------------------------------------------------------
 //
 // tombstone - the instance that records a deletion: the deleted instance's kind, the NGSI-LD Null as
-// its value, and deletedAt (TS 104-175 clause 5.7 - "an instance of the Property is recorded with its
+// its value, and deletedAt (TS 104-175 clause 5.3.2.5 - "an instance of the Property is recorded with its
 // value set to urn:ngsi-ld:null and the deletedAt Temporal Property set")
 //
 static CorNode* tombstone(CorNode* deletedInstanceP, uint64_t atNs, CorAlloc* kaP)

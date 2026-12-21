@@ -9,7 +9,7 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
-// NGSI-LD Snapshots (§ 5.16) - the DbDriver's snapshot functions. A Snapshot's description is a document of
+// NGSI-LD Snapshots (§ 16) - the DbDriver's snapshot functions. A Snapshot's description is a document of
 // the originating tenant's "snapshots" collection (corDbDoc.h); its entities live in a tenant of their own,
 // made by the broker (snapshotTenant.c), which drops it with corDbTenantDrop.
 //
