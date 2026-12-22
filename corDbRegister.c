@@ -16,7 +16,7 @@
 #include "shared/geoMatch.h"                           // csrGeoMatchOverlap, csrGeoMatchExact
 
 #include "corDB/corDbContext.h"                      // corDbContextSave, ...Delete, ...List, ...Get
-#include "corDB/corDbSubscriptionStatsFlush.h"       // corDbSubscriptionStatsFlush
+#include "corDB/corDbSubscriptionStatsFlush.h"       // corDbSubscriptionStatsFlush, corDbRegistrationStatsFlush
 #include "corDB/corDbSnapshot.h"                     // corDbSnapshotCreate, ...Query, ...Update, ...Delete
 #include "corDB/corDbTenantDrop.h"                   // corDbTenantDrop
 #include "corDB/corDbTenantRelease.h"                // corDbTenantRelease
@@ -166,6 +166,7 @@ void dbRegister(DbDriver* driverP)
   driverP->contextList     = corDbContextList;
   driverP->contextGet      = corDbContextGet;
   driverP->subscriptionStatsFlush = corDbSubscriptionStatsFlush;
+  driverP->registrationStatsFlush = corDbRegistrationStatsFlush;
   driverP->snapshotCreate  = corDbSnapshotCreate;
   driverP->snapshotQuery   = corDbSnapshotQuery;
   driverP->snapshotUpdate  = corDbSnapshotUpdate;

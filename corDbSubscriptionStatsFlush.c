@@ -15,7 +15,7 @@
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_ERR
 #include "corDB/corDbLog.h"                           // CorDbLogSubPut
 #include "corDB/corDbPersist.h"                       // corDbPersistAppend
-#include "corDB/corDbStore.h"                         // COR_DB_WRITE, corDbSubscriptions
+#include "corDB/corDbStore.h"                         // COR_DB_WRITE, corDbSubscriptions, corDbRegistrations
 #include "corDB/corDbSubscriptionStatsFlush.h"        // Own interface
 
 
@@ -98,6 +98,54 @@ int corDbSubscriptionStatsFlush(Tenant* tenantP, const char* subId, int deltaSen
   if ((lastFailure      != 0) && ((nP = intMember(notifP, "lastFailure"))      != NULL))  nP->value.i = (long long) lastFailure;
 
   corDbPersistAppend(corDbLockedStore->persistP, CorDbLogSubPut, subP);
+
+  return DB_OK;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbRegistrationStatsFlush -
+//
+int corDbRegistrationStatsFlush(Tenant* tenantP, const char* regId, int deltaSent, int deltaFailed, uint64_t lastNotification, uint64_t lastSuccess, uint64_t lastFailure)
+{
+  (void) lastNotification;                            // a registration has none
+
+  if (corDbStoreWriteRefused(tenantP) == true)          // the broker is paused: nothing is touched
+    return DB_ERR;
+
+  if ((deltaSent == 0) && (deltaFailed == 0) && (lastSuccess == 0) && (lastFailure == 0))
+    return DB_OK;
+
+  COR_DB_WRITE(tenantP);
+
+  CorNode* registrations = corDbRegistrations(tenantP);
+  CorNode* regP          = NULL;
+
+  for (CorNode* rP = (registrations != NULL) ? registrations->value.head : NULL; rP != NULL; rP = rP->next)
+  {
+    CorNode* idP = corTreeLookup(rP, "id");
+
+    if ((idP != NULL) && (idP->type == CorString) && (strcmp(idP->value.s, regId) == 0))
+    {
+      regP = rP;
+      break;
+    }
+  }
+
+  if (regP == NULL)
+    return DB_NOT_FOUND;
+
+  CorNode* nP;
+
+  if ((deltaSent   != 0) && ((nP = intMember(regP, "timesSent"))   != NULL))  nP->value.i += deltaSent;
+  if ((deltaFailed != 0) && ((nP = intMember(regP, "timesFailed")) != NULL))  nP->value.i += deltaFailed;
+
+  if ((lastSuccess != 0) && ((nP = intMember(regP, "lastSuccess")) != NULL))  nP->value.i = (long long) lastSuccess;
+  if ((lastFailure != 0) && ((nP = intMember(regP, "lastFailure")) != NULL))  nP->value.i = (long long) lastFailure;
+
+  corDbPersistAppend(corDbLockedStore->persistP, CorDbLogRegPut, regP);
 
   return DB_OK;
 }
