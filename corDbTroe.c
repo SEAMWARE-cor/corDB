@@ -33,6 +33,7 @@
 #include "corNgsild/ldSysTimestamp.h"                  // ldSysTimestampToIso
 #include "corNgsild/ldTemporalValue.h"                  // ldTemporalFormFromStore, ldTemporalKeyName, ldTemporalValueRender
 #include "corNgsild/ldTermId.h"                        // ldNodeRename
+#include "corNgsild/LdVocab.h"                         // LD_VOCAB_SCOPE
 
 #include "db/DbQueryFilter.h"            // DbQueryFilter
 #include "corDB/corDbGeoMatch.h"         // corDbGeoMatch
@@ -632,6 +633,7 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
     Pick*    pickV  = apV[a].pickV;
     int      picks  = apV[a].picks;
     CorNode* arrayP = corTreeArray(kaP, apV[a].aP->name);
+    bool     scopeAttr = (strcmp(apV[a].aP->name, LD_VOCAB_SCOPE) == 0);
 
     for (int p0 = 0; p0 < picks; )
     {
@@ -652,6 +654,13 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
         //
         if ((pickV[p].datasetId != NULL) && (corTreeLookup(instP, "datasetId") == NULL))
           corTreeChildAdd(instP, corTreeString(kaP, "datasetId", pickV[p].datasetId));
+
+        //
+        // A Scope instance carries its observedAt, the copy of its modifiedAt the store gave it (corDbHistory.c,
+        // observedAtOf) - its record, older than that, has none
+        //
+        if ((scopeAttr == true) && (pickV[p].iP->observedAtNs != 0) && (corTreeLookup(instP, "observedAt") == NULL))
+          corTreeChildAdd(instP, corTreeInteger(kaP, "observedAt", (long long) pickV[p].iP->observedAtNs));
 
         toApi(instP, kaP);
         corTreeChildAdd(arrayP, instP);
