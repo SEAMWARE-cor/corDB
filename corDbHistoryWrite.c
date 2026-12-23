@@ -116,7 +116,8 @@ static const char* typeOf(CorNode* entityP)
 
 // -----------------------------------------------------------------------------
 //
-// timeOf - when the write happened: the entity's modifiedAt (the store's ns), now without one
+// timeOf - when the write happened: the entity's modifiedAt (the store's ns); without one (a delete), the request's
+// time - the one its notification and the other TRoE drivers carry - and the clock only outside a request
 //
 static uint64_t timeOf(CorNode* entityP)
 {
@@ -124,6 +125,9 @@ static uint64_t timeOf(CorNode* entityP)
 
   if (t > 0)
     return (uint64_t) t;
+
+  if (corRest.requestStartTime != 0)
+    return corRest.requestStartTime;
 
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
@@ -1095,23 +1099,6 @@ void corDbHistoryMerged(CorDbStore* storeP, CorNode* liveEntityP, LdMergeReport*
 
     removedInstances(storeP, eP, attrName, preP, postP, atNs, kaP);
   }
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
-// corDbHistoryDeleted -
-//
-void corDbHistoryDeleted(CorDbStore* storeP, CorNode* goneEntityP, CorAlloc* kaP)
-{
-  if ((storeP == NULL) || (storeP->historyP == NULL) || (corNgsild.troeSkip == true) || (goneEntityP == NULL))
-    return;
-
-  HistCtx ctx; HistCtx* eP = entityOf(storeP, &ctx, goneEntityP);
-
-  if (eP != NULL)
-    entityEvent(storeP, eP, "deleted", timeOf(NULL), kaP);
 }
 
 
