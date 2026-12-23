@@ -32,9 +32,9 @@
 #include "corNgsild/LdVocab.h"                         // LD_VOCAB_MODIFIED_AT, LD_VOCAB_SCOPE
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 
-#include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_INVALID_GEOMETRY, Tenant
+#include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_INVALID_GEOMETRY, DB_CHANGED, Tenant
 #include "shared/geoMatch.h"                          // geoEntityValidateAttrs
-#include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
+#include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView, corDbModifiedAt
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexChanged
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
 #include "corDB/corDbHistoryWrite.h"                 // corDbHistoryCreated, ...Replaced, ...Merged, ...Deleted
@@ -334,7 +334,7 @@ static void applyPrepared(CorNode* live, CorNode* prepP, LdMergeReport* reportP)
 //
 // changesApply - under the write lock: what mergePrepare made moved into the live entity
 //
-static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, CorNode* prepP)
+static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, CorNode* prepP, int64_t ifModifiedAt)
 {
   if (corDbStoreWriteRefused(tenantP) == true)          // the broker is paused: nothing is touched
     return DB_ERR;
@@ -375,6 +375,9 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
     CorNode* idP = corTreeLookup(eP, "id");
     if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
     {
+      if ((ifModifiedAt != 0) && (corDbModifiedAt(eP, 0) != ifModifiedAt))   // written since the caller read it
+        return DB_CHANGED;
+
       applyPrepared(eP, prepP, reportP);
       corDbPersistMerged(corDbLockedStore->persistP, eP, reportP);
       corDbIndexChanged(corDbLockedStore, eP, names, nameN);   // what the type and value indexes hold of it
@@ -393,12 +396,16 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
 // corDbEntityChangesApply - persist a merged single entity (DB driver entry): what goes into the store is
 // cloned before the write lock, and only moved in under it
 //
-int corDbEntityChangesApply(Tenant* tenantP, const char* entityId,
-                            CorNode* mergedEntity, LdMergeReport* reportP)
+int corDbEntityChangesApplyIf(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, int64_t ifModifiedAt)
 {
   CorNode* prepP = mergePrepare(mergedEntity, reportP);
-  int      r     = changesApply(tenantP, entityId, mergedEntity, reportP, prepP);
+  int      r     = changesApply(tenantP, entityId, mergedEntity, reportP, prepP, ifModifiedAt);
 
-  prepFree(prepP);                                    // what was not taken (not found, invalid geometry)
+  prepFree(prepP);                                    // what was not taken (not found, changed, invalid geometry)
   return r;
+}
+
+int corDbEntityChangesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP)
+{
+  return corDbEntityChangesApplyIf(tenantP, entityId, mergedEntity, reportP, 0);   // the driver's unconditional entry
 }
