@@ -122,6 +122,7 @@ void dbRegister(DbDriver* driverP)
   driverP->entityQuery     = corDbEntityQuery;
   driverP->entityDelete    = corDbEntityDelete;
   driverP->entityChangesApply = corDbEntityChangesApply;
+  driverP->entityChangesApplyIf = corDbEntityChangesApplyIf;
   driverP->entityReplace   = corDbEntityReplace;
   driverP->entityAttrsSet  = corDbEntityAttrsSet;
   driverP->typeList        = corDbTypeList;

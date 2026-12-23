@@ -9,6 +9,8 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
+#include <stdint.h>                                    // int64_t
+
 #include "corTree/CorNode.h"                          // CorNode
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 
@@ -37,6 +39,13 @@ extern void corDbApplyReportToLive(CorNode* live, CorNode* merged, LdMergeReport
 //
 extern int corDbEntityChangesApply(Tenant* tenantP, const char* entityId,
                                    CorNode* mergedEntity, LdMergeReport* reportP);
+
+// -----------------------------------------------------------------------------
+//
+// corDbEntityChangesApplyIf - the same, applied only while the stored entity's modifiedAt (its createdAt with none
+// stored) is still ifModifiedAt (0: always); DB_CHANGED, nothing applied, when it is not
+//
+extern int corDbEntityChangesApplyIf(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, int64_t ifModifiedAt);
 
 // -----------------------------------------------------------------------------
 //
