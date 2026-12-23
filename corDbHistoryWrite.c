@@ -14,6 +14,7 @@
 #include <pthread.h>                                   // pthread_mutex_*
 
 #include "corLog/corLog.h"                             // COR_E
+#include "corBase/corTimeIso.h"                         // corTimeIso
 #include "corAlloc/CorAlloc.h"                         // CorAlloc
 #include "corTree/CorNode.h"                           // CorNode
 #include "corTree/corTreeNodeCopy.h"                   // corTreeNodeCopy
@@ -24,8 +25,8 @@
 #include "corAlloc/corAlloc.h"                        // corAlloc
 #include "corRest/CorRestState.h"                     // corRest
 #include "corNgsild/ldTypes.h"                         // ldAttrTypeToString, LdAttrType
-#include "corNgsild/CorNgsild.h"                      // corNgsild
-#include "corNgsild/LdVocab.h"                        // LD_VOCAB_SCOPE
+#include "corNgsild/CorNgsild.h"                      // corNgsild, ldTimestampHighPrecision
+#include "corNgsild/LdVocab.h"                        // LD_VOCAB_SCOPE, LD_VOCAB_EXPIRES_AT
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 #include "corNgsild/ldInstanceWritten.h"               // ldInstanceWritten
 #include "corNgsild/ldTermId.h"                        // ldTermId
@@ -538,6 +539,73 @@ static void scopeRecord(CorDbStore* storeP, HistCtx* eP, CorNode* oldP, CorNode*
 
 // -----------------------------------------------------------------------------
 //
+// expiresAtInstance - the entity's expiresAt as its history records it: an instance of expiresAtHistory, a member
+// of its own (in a temporal entity expiresAt stays the spec's DateTime, TS 104-175 § 5.2.4). A Property whose value
+// is the DateTime as the entity renders it, observedAt a copy of the write's time - as the Scope's - and createdAt,
+// modifiedAt the write's time too: each instance is a value of its own. expiresAtP: the store's epoch nanoseconds;
+// NULL: a deletion (value urn:ngsi-ld:null, deletedAt, no observedAt - as every deleted instance).
+//
+static CorNode* expiresAtInstance(CorNode* expiresAtP, uint64_t atNs, CorAlloc* kaP)
+{
+  CorNode* iP = corTreeObject(kaP, NULL);
+
+  if (iP == NULL)
+    return NULL;
+
+  corTreeChildAdd(iP, corTreeString(kaP, "type", "Property"));
+
+  if (expiresAtP == NULL)
+  {
+    corTreeChildAdd(iP, corTreeString(kaP, "value", "urn:ngsi-ld:null"));
+    corTreeChildAdd(iP, corTreeInteger(kaP, "deletedAt", (long long) atNs));
+  }
+  else
+  {
+    char* iso = (char*) corAlloc(kaP, 32);
+
+    if ((iso == NULL) || (expiresAtP->type != CorInt))
+      return NULL;
+
+    corTimeIso(expiresAtP->value.i, ldTimestampHighPrecision ? 9 : 6, true, iso);   // as the entity renders it (§ 5.2.2.4)
+    corTreeChildAdd(iP, corTreeString(kaP, "value", iso));
+    corTreeChildAdd(iP, corTreeInteger(kaP, "observedAt", (long long) atNs));
+  }
+
+  corTreeChildAdd(iP, corTreeInteger(kaP, "createdAt",  (long long) atNs));
+  corTreeChildAdd(iP, corTreeInteger(kaP, "modifiedAt", (long long) atNs));
+
+  return iP;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// expiresAtRecord - the history of the entity's expiresAt for a write that took it from oldP to newP (either NULL:
+// absent) - an unchanged one: nothing
+//
+static void expiresAtRecord(CorDbStore* storeP, HistCtx* eP, CorNode* oldP, CorNode* newP, uint64_t atNs, CorAlloc* kaP)
+{
+  if ((newP != NULL) && ((oldP == NULL) || (oldP->type != newP->type) || (oldP->value.i != newP->value.i)))
+  {
+    CorNode* iP = expiresAtInstance(newP, atNs, kaP);
+
+    if (iP != NULL)
+      instanceAppend(storeP, eP, "expiresAtHistory", NULL, iP, 0, kaP);
+  }
+  else if ((newP == NULL) && (oldP != NULL))
+  {
+    CorNode* iP = expiresAtInstance(NULL, atNs, kaP);
+
+    if (iP != NULL)
+      instanceAppend(storeP, eP, "expiresAtHistory", NULL, iP, atNs, kaP);
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // datasetOf - an instance's datasetId as the store keys it (the member name), NULL for the default
 //
 static const char* datasetOf(CorNode* instanceP)
@@ -862,7 +930,10 @@ void corDbHistoryCreatedPre(CorDbStore* storeP, CorDbHistPre* preP, CorNode* ent
     recordAppend(storeP, eP, &preP->recV[i]);
 
   if (corNgsild.troeEntityOnly == false)
+  {
     scopeRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_SCOPE), preP->atNs, kaP);
+    expiresAtRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_EXPIRES_AT), preP->atNs, kaP);
+  }
 }
 
 
@@ -927,6 +998,7 @@ void corDbHistoryReplacedPre(CorDbStore* storeP, CorDbHistPre* preP, CorNode* ne
   }
 
   scopeRecord(storeP, eP, (oldEntityP != NULL) ? corTreeLookup(oldEntityP, LD_VOCAB_SCOPE) : NULL, corTreeLookup(newEntityP, LD_VOCAB_SCOPE), atNs, kaP);
+  expiresAtRecord(storeP, eP, (oldEntityP != NULL) ? corTreeLookup(oldEntityP, LD_VOCAB_EXPIRES_AT) : NULL, corTreeLookup(newEntityP, LD_VOCAB_EXPIRES_AT), atNs, kaP);
 
   if (oldEntityP == NULL)
     return;
@@ -968,6 +1040,7 @@ void corDbHistoryCreated(CorDbStore* storeP, CorNode* entityP, CorAlloc* kaP)
   }
 
   scopeRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_SCOPE), timeOf(entityP), kaP);
+  expiresAtRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_EXPIRES_AT), timeOf(entityP), kaP);
 }
 
 
@@ -1017,6 +1090,7 @@ void corDbHistoryReplaced(CorDbStore* storeP, CorNode* newEntityP, CorNode* oldE
   }
 
   scopeRecord(storeP, eP, (oldEntityP != NULL) ? corTreeLookup(oldEntityP, LD_VOCAB_SCOPE) : NULL, corTreeLookup(newEntityP, LD_VOCAB_SCOPE), atNs, kaP);
+  expiresAtRecord(storeP, eP, (oldEntityP != NULL) ? corTreeLookup(oldEntityP, LD_VOCAB_EXPIRES_AT) : NULL, corTreeLookup(newEntityP, LD_VOCAB_EXPIRES_AT), atNs, kaP);
 
   if (oldEntityP == NULL)
     return;
@@ -1069,6 +1143,17 @@ void corDbHistoryMerged(CorDbStore* storeP, CorNode* liveEntityP, LdMergeReport*
       CorNode* wasP      = corTreeString(kaP, NULL, "");
 
       scopeRecord(storeP, eP, wasP, newScopeP, atNs, kaP);
+      continue;
+    }
+
+    if (strcmp(attrName, LD_VOCAB_EXPIRES_AT) == 0)  // expiresAt's change: its new value, or its tombstone
+    {
+      //
+      // The report says it changed, not what it was: a stand-in for the old one - never equal to the new one
+      //
+      CorNode* wasP = corTreeString(kaP, NULL, "");
+
+      expiresAtRecord(storeP, eP, wasP, corTreeLookup(liveEntityP, LD_VOCAB_EXPIRES_AT), atNs, kaP);
       continue;
     }
 
