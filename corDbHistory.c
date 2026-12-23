@@ -26,6 +26,7 @@
 #include "corNgsild/ldBinCodec.h"                      // ldBinCodec
 #include "corNgsild/ldCheckDateTime.h"                 // ldIsoToNanoseconds
 #include "corNgsild/ldIdGenerate.h"                    // ldIdGenerate
+#include "corNgsild/LdVocab.h"                         // LD_VOCAB_SCOPE
 
 #include "corDB/corDbHistory.h"                        // Own interface
 
@@ -588,6 +589,23 @@ bool corDbHistoryRecordEncode(const char* entityId, const char* entityType, cons
 
 // -----------------------------------------------------------------------------
 //
+// observedAtOf - an instance's observedAt: the record's - and a Scope instance without one, its modifiedAt: the
+// temporal representation's Scope is a Property whose observedAt "should be set as a copy of the modifiedAt" (TS
+// 104-175 § 5.3.2.5). Its history then has a time on the default axis, as every other Property's. Not a deletion's:
+// no deleted instance has an observedAt
+//
+static inline uint64_t observedAtOf(const char* attrName, CorDbHistRecord* recP)
+{
+  if ((recP->observedAtNs == 0) && (recP->deletedAtNs == 0) && (attrName != NULL) && (strcmp(attrName, LD_VOCAB_SCOPE) == 0))
+    return recP->modifiedAtNs;
+
+  return recP->observedAtNs;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbHistoryRecordAdd -
 //
 CorDbInstance* corDbHistoryRecordAdd(CorDbHistory* hP, CorDbHistEntity* eP, CorDbHistRecord* recP)
@@ -627,7 +645,7 @@ CorDbInstance* corDbHistoryRecordAdd(CorDbHistory* hP, CorDbHistEntity* eP, CorD
   iP->datasetId    = (recP->datasetId != NULL) ? arenaCopy(hP, recP->datasetId, strlen(recP->datasetId) + 1) : NULL;
   iP->body         = arenaCopy(hP, recP->body, recP->bodyLen);
   iP->bodyLen      = recP->bodyLen;
-  iP->observedAtNs = recP->observedAtNs;
+  iP->observedAtNs = observedAtOf(aP->name, recP);
   iP->createdAtNs  = recP->createdAtNs;
   iP->modifiedAtNs = recP->modifiedAtNs;
   iP->deletedAtNs  = recP->deletedAtNs;
@@ -942,7 +960,7 @@ bool corDbHistoryInstanceReplaceAt(CorDbHistory* hP, CorDbHistAttr* aP, int ix, 
 
   iP->body         = body;                           // the old one stays in the arena, unreferenced
   iP->bodyLen      = recP->bodyLen;
-  iP->observedAtNs = recP->observedAtNs;
+  iP->observedAtNs = observedAtOf(aP->name, recP);
   iP->createdAtNs  = recP->createdAtNs;
   iP->modifiedAtNs = recP->modifiedAtNs;
   iP->deletedAtNs  = recP->deletedAtNs;
