@@ -9,7 +9,7 @@
 // The entity AS IT WAS at a point in time, from the history (corDbHistory.h) - the timepoint resources'
 // reads (TroeDriver.entityAtRetrieve / entityAtQuery): Core API retrieve and query, evaluated at T.
 //
-// An entity at T is rebuilt in the store's own model - { id, type, scope?, createdAt, modifiedAt, attr:
+// An entity at T is rebuilt in the store's own model - { id, type, scope?, expiresAt?, createdAt, modifiedAt, attr:
 // { "@none": instance, "<datasetId>": instance } } - from the instances the history keeps, which are the
 // store's own: what the broker does with a store entity it does with this one (projection, rendering, q,
 // geo, paging). A query rebuilds each entity at T and runs the store's own query over them
@@ -35,7 +35,8 @@
 #include "corTree/corTreeBuilder.h"                    // corTreeObject, corTreeArray, corTreeString, corTreeInteger, corTreeChildAdd
 #include "corTree/corTreeLookup.h"                     // corTreeLookup
 #include "corRest/CorRestState.h"                      // corRest
-#include "corNgsild/LdVocab.h"                         // LD_VOCAB_SCOPE
+#include "corNgsild/LdVocab.h"                         // LD_VOCAB_SCOPE, LD_VOCAB_EXPIRES_AT
+#include "corNgsild/ldCheckDateTime.h"                 // ldIsoToNanoseconds
 
 #include "db/DbDriver.h"                               // DB_OK
 #include "db/DbQueryFilter.h"                          // DbQueryFilter
@@ -163,6 +164,7 @@ static CorNode* entityAt(CorDbHistEntity* eP, uint64_t atNs, int axis, CorAlloc*
   CorNode* firstAttrP = NULL;                          // the attributes - after id, type, scope, createdAt, modifiedAt
   CorNode* lastAttrP  = NULL;
   CorNode* scopeP     = NULL;
+  CorNode* expiresAtP = NULL;
 
   for (CorDbHistAttr* aP = eP->attrs; aP != NULL; aP = aP->next)
   {
@@ -238,6 +240,20 @@ static CorNode* entityAt(CorDbHistEntity* eP, uint64_t atNs, int axis, CorAlloc*
         continue;
       }
 
+      //
+      // expiresAt: in the history its own member, expiresAtHistory, a Property whose value is the DateTime - in the
+      // store's entity a plain member, epoch nanoseconds
+      //
+      if (strcmp(aP->name, "expiresAtHistory") == 0)
+      {
+        CorNode* valueP = corTreeLookup(instP, "value");
+        int64_t  ns     = ((valueP != NULL) && (valueP->type == CorString)) ? ldIsoToNanoseconds(valueP->value.s) : 0;
+
+        if (ns > 0)
+          expiresAtP = corTreeInteger(kaP, LD_VOCAB_EXPIRES_AT, (long long) ns);
+        continue;
+      }
+
       if (attrP == NULL)
         attrP = corTreeObject(kaP, aP->name);
 
@@ -257,6 +273,8 @@ static CorNode* entityAt(CorDbHistEntity* eP, uint64_t atNs, int axis, CorAlloc*
 
   if (scopeP != NULL)
     corTreeChildAdd(entityP, scopeP);
+  if (expiresAtP != NULL)
+    corTreeChildAdd(entityP, expiresAtP);
 
   corTreeChildAdd(entityP, corTreeInteger(kaP, "createdAt",  (long long) start));
   corTreeChildAdd(entityP, corTreeInteger(kaP, "modifiedAt", (long long) modifiedNs));
