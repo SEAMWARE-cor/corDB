@@ -327,7 +327,8 @@ hypertable) is off, as coraine creates the tables.
   header's system time makes that a prefix, and keeping a chain of snapshots makes it cheap.
 - **The temporal index** - `(entity, attribute, time) -> record offset` - needs records that decode
   alone, which § 4 gives them.
-- **cor:// replication / standalone corDB** (haaux): the records are already cor frames.
+- **cor:// replication** between the two brokers of a shard, each with corDB linked in (log shipping; a standalone
+  corDB server is not planned - coraine `doc/ideas.md`): the records are already cor frames.
 
 ## 8. Options
 
