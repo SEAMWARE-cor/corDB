@@ -1106,6 +1106,41 @@ static int idCompare(const void* a, const void* b)
 
 // -----------------------------------------------------------------------------
 //
+// lifeInWindow - does the entity have a life event on the query's axis in its window: an Entity's own createdAt,
+// modifiedAt and deletedAt are Temporal Properties a temporal query tests (§ 7.2.6), so an entity whose only change
+// in the window is its creation, replacement or deletion is in the answer, with no instance there too.
+// createdAt: its creations, deletedAt: its deletions, modifiedAt: every life event. An Entity has no observedAt
+// (§ 7.2.6: an Entity without the Temporal Property does not match).
+//
+static bool lifeInWindow(CorDbHistEntity* eP, TroeQueryFilter* fP)
+{
+  Axis axis = axisOf(fP);
+
+  if (axis == AxisObservedAt)
+    return false;
+
+  Window window;
+
+  windowOf(fP, &window);
+
+  for (int i = 0; i < eP->lifeN; i++)
+  {
+    char op = eP->lifeV[i].op;
+
+    if ((axis == AxisCreatedAt) && (op != 'c'))  continue;
+    if ((axis == AxisDeletedAt) && (op != 'd'))  continue;
+
+    if (inWindow(&window, eP->lifeV[i].atNs))
+      return true;
+  }
+
+  return false;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // hasAttributes - does a temporal entity carry any attribute (not only id, type and timestamps)
 //
 static bool hasAttributes(CorNode* entityP)
@@ -1171,7 +1206,7 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
 
   for (CorDbHistEntity* eP = hP->first; (eP != NULL) && (selV != NULL); eP = eP->next)
   {
-    if (entitySelected(eP, fP, patternP) && hasInstanceInWindow(eP, fP) &&
+    if (entitySelected(eP, fP, patternP) && (hasInstanceInWindow(eP, fP) || lifeInWindow(eP, fP)) &&
         ((fP->qTree == NULL) || qHolds(eP, (LdQNode*) fP->qTree, fP, kaP)) &&
         ((fP->geoRelType == 0) || geoHolds(eP, fP, kaP)))
       selV[sels++] = eP;
@@ -1231,7 +1266,7 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
 
     used += bytes;
 
-    if (hasAttributes(entityP))
+    if (hasAttributes(entityP) || lifeInWindow(selV[i], fP))
       corTreeChildAdd(*resultPP, entityP);
   }
 
