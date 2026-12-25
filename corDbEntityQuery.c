@@ -10,10 +10,10 @@
 #include <string.h>                                    // strcmp
 
 #include "corAlloc/corAlloc.h"                        // corAlloc
+#include "corAlloc/CorAllocStruct.h"                  // CorAlloc.bytesUsed
 #include "corTree/CorNode.h"                          // CorNode
 #include "corTree/corTreeBuilder.h"                   // corTreeArray, corTreeClone, corTreeFloat, corTreeChildAdd
 #include "corTree/corTreeClone.h"                     // corTreeClone
-#include "corJson/corJsonRenderSize.h"                // corJsonFastRenderSize
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
 #include "corLog/corLog.h"                            // COR_E
 #include "corRest/CorRestState.h"                       // corRest
@@ -422,10 +422,11 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 
 #ifdef DB_QUERY_FILTER_MAX_BYTES
     //
-    // The byte budget (DbQueryFilter.maxBytes): each entity's rendered size, as
-    // corJson would render the stored entity, counted BEFORE it is copied - the
-    // copy is the memory the budget is there to bound. The page ends before the
-    // entity that does not fit, so it stays a prefix of the result set.
+    // The byte budget (DbQueryFilter.maxBytes): each entity counted as the bytes its copy takes in the
+    // request's allocator (CorAlloc.bytesUsed before and after) - the memory the budget is there to bound,
+    // counted while the copy is made, with no walk of its own. The page ends before the entity that does not
+    // fit, so it stays a prefix of the result set: that entity's copy is left unused in the request's
+    // allocator (one entity at most).
     //
     int64_t maxBytes = (filterP != NULL) ? filterP->maxBytes : 0;
     int64_t bytes    = 0;
@@ -433,21 +434,6 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 
     for (int i = from, j = 0; j < n; i++, j++)
     {
-#ifdef DB_QUERY_FILTER_MAX_BYTES
-      if (maxBytes > 0)
-      {
-        int64_t size = corJsonFastRenderSize(cands[i].eP);
-
-        if (bytes + size > maxBytes)
-        {
-          filterP->budgetHit = true;
-          break;
-        }
-
-        bytes += size;
-      }
-#endif
-
 #ifdef DB_QUERY_FILTER_IDS_ONLY
       //
       // The ids of the matches and nothing else (DbQueryFilter.idsOnly - an EntityMap): no copy of the
@@ -467,7 +453,27 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
       }
 #endif
 
-      corTreeChildAdd(arrayP, corDbEntityCopy(corRest.kallocP, cands[i].eP, &(*createdAtVP)[j]));
+#ifdef DB_QUERY_FILTER_MAX_BYTES
+      unsigned long long usedBefore = corRest.kallocP->bytesUsed;
+#endif
+      CorNode* copyP = corDbEntityCopy(corRest.kallocP, cands[i].eP, &(*createdAtVP)[j]);
+
+#ifdef DB_QUERY_FILTER_MAX_BYTES
+      if (maxBytes > 0)
+      {
+        int64_t size = (int64_t) (corRest.kallocP->bytesUsed - usedBefore);
+
+        if (bytes + size > maxBytes)
+        {
+          filterP->budgetHit = true;
+          break;
+        }
+
+        bytes += size;
+      }
+#endif
+
+      corTreeChildAdd(arrayP, copyP);
       (*distVP)[j] = cands[i].dist;
     }
   }
