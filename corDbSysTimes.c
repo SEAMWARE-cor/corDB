@@ -549,6 +549,31 @@ CorNode* corDbEntityCopy(CorAlloc* kaP, CorNode* storeP, int64_t* createdAtP)
   return corTreeClone(kaP, storeP);
 }
 
+//
+// corDbEntityCopyOneAttr - corDbEntityCopy for a reader of one attribute: the entity's own members (none of them an
+// object, all attributes are) and that attribute; the others are passed over, not copied
+//
+CorNode* corDbEntityCopyOneAttr(CorAlloc* kaP, CorNode* storeP, const char* attrName, int64_t* createdAtP)
+{
+  *createdAtP = (((storeP->flags & INHERIT_C) != 0) && (storeP->type == CorObject)) ? headCreatedAt(storeP) : 0;
+
+  if (*createdAtP == 0)
+    return corDbTreeOut(kaP, storeP, 0);              // not in the store's form: whole, as corDbEntityCopy
+
+  CorNode* copyP = corTreeObject(kaP, NULL);
+
+  copyP->flags = storeP->flags;
+  copyP->kind  = storeP->kind;
+
+  for (CorNode* mP = storeP->value.head; mP != NULL; mP = mP->next)
+  {
+    if ((mP->type != CorObject) || ((mP->name != NULL) && (strcmp(mP->name, attrName) == 0)))
+      corTreeChildAdd(copyP, corTreeClone(kaP, mP));
+  }
+
+  return copyP;
+}
+
 void corDbEntityCopyFinish(CorAlloc* kaP, CorNode* copyP, int64_t createdAt)
 {
   if ((copyP != NULL) && (createdAt != 0))

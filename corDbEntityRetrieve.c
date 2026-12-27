@@ -23,47 +23,54 @@
 
 // -----------------------------------------------------------------------------
 //
-// entityRetrieve - under the store's read lock
+// entityFind - the stored entity, NULL: not there. The caller holds the store's lock
 //
-static int entityRetrieve(Tenant* tenantP, const char* entityId, CorNode** entityPP, int64_t* createdAtP)
+static CorNode* entityFind(Tenant* tenantP, const char* entityId)
 {
-  COR_DB_READ(tenantP);
+  CorNode* hitP = corDbIndexLookup(corDbStoreOf(tenantP), entityId);
 
-  CorNode* entities = corDbEntities(tenantP);
+  if ((hitP != NULL) || (corDbStoreOf(tenantP)->idToPrevEntity != NULL))
+    return hitP;                                      // O(1) via the id index: there, or indexed and not there
 
   //
-  // O(1) via the id index. The walk below is the fallback for a store built
-  // before the index existed - it cannot happen in a running broker, but a NULL
-  // index must not mean "entity not found".
+  // The walk is the fallback for a store built before the index existed - it cannot happen in a running broker,
+  // but a NULL index must not mean "entity not found".
   //
-  {
-    CorNode* hitP = corDbIndexLookup(corDbStoreOf(tenantP), entityId);
-
-    if (hitP != NULL)
-    {
-      *entityPP = corDbEntityCopy(corRest.kallocP, hitP, createdAtP);
-      return DB_OK;
-    }
-
-    if (corDbStoreOf(tenantP)->idToPrevEntity != NULL)
-      return DB_NOT_FOUND;                           // indexed, and it is not there
-  }
-
-  for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next)
+  for (CorNode* eP = corDbEntities(tenantP)->value.head; eP != NULL; eP = eP->next)
   {
     CorNode* idP = corTreeLookup(eP, "id");
 
-    if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-    {
-      // Clone into the request arena (freed at request end), matching mongoc's
-      // retrieve. A NULL (malloc) clone would leak — no caller frees the result;
-      // they all consume it within the request (render / merge / replace-copy).
-      *entityPP = corDbEntityCopy(corRest.kallocP, eP, createdAtP);
-      return DB_OK;
-    }
+    if ((idP != NULL) && (idP->type == CorString) && (strcmp(idP->value.s, entityId) == 0))
+      return eP;
   }
 
-  return DB_NOT_FOUND;
+  return NULL;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// entityCopy - the entity, or with an attrName its own members and that attribute, copied under the store's read lock
+//
+// Into the request arena (freed at request end), matching mongoc's retrieve. A NULL (malloc) copy would leak - no
+// caller frees the result; they all consume it within the request (render / merge / replace-copy).
+//
+static int entityCopy(Tenant* tenantP, const char* entityId, const char* attrName, CorNode** entityPP, int64_t* createdAtP)
+{
+  COR_DB_READ(tenantP);
+
+  CorNode* storeEntityP = entityFind(tenantP, entityId);
+
+  if (storeEntityP == NULL)
+    return DB_NOT_FOUND;
+
+  if (attrName == NULL)
+    *entityPP = corDbEntityCopy(corRest.kallocP, storeEntityP, createdAtP);
+  else
+    *entityPP = corDbEntityCopyOneAttr(corRest.kallocP, storeEntityP, attrName, createdAtP);
+
+  return DB_OK;
 }
 
 
@@ -75,7 +82,24 @@ static int entityRetrieve(Tenant* tenantP, const char* entityId, CorNode** entit
 int corDbEntityRetrieve(Tenant* tenantP, const char* entityId, CorNode** entityPP)
 {
   int64_t createdAt = 0;
-  int     r         = entityRetrieve(tenantP, entityId, entityPP, &createdAt);
+  int     r         = entityCopy(tenantP, entityId, NULL, entityPP, &createdAt);
+
+  if (r == DB_OK)
+    corDbEntityCopyFinish(corRest.kallocP, *entityPP, createdAt);
+
+  return r;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbEntityAttrRetrieve - corDbEntityRetrieve with one attribute of the entity (DbDriver.entityAttrRetrieve)
+//
+int corDbEntityAttrRetrieve(Tenant* tenantP, const char* entityId, const char* attrName, CorNode** entityPP)
+{
+  int64_t createdAt = 0;
+  int     r         = entityCopy(tenantP, entityId, attrName, entityPP, &createdAt);
 
   if (r == DB_OK)
     corDbEntityCopyFinish(corRest.kallocP, *entityPP, createdAt);
@@ -95,23 +119,12 @@ int corDbEntityTypes(Tenant* tenantP, const char* entityId, CorNode** typePP)
 {
   COR_DB_READ(tenantP);
 
-  CorNode* hitP = corDbIndexLookup(corDbStoreOf(tenantP), entityId);
+  CorNode* storeEntityP = entityFind(tenantP, entityId);
 
-  if ((hitP == NULL) && (corDbStoreOf(tenantP)->idToPrevEntity == NULL))   // no index: the walk
-  {
-    for (CorNode* eP = corDbEntities(tenantP)->value.head; (eP != NULL) && (hitP == NULL); eP = eP->next)
-    {
-      CorNode* idP = corTreeLookup(eP, "id");
-
-      if ((idP != NULL) && (idP->type == CorString) && (strcmp(idP->value.s, entityId) == 0))
-        hitP = eP;
-    }
-  }
-
-  if (hitP == NULL)
+  if (storeEntityP == NULL)
     return DB_NOT_FOUND;
 
-  CorNode* typeP = corTreeLookup(hitP, "type");
+  CorNode* typeP = corTreeLookup(storeEntityP, "type");
 
   *typePP = (typeP != NULL) ? corTreeClone(corRest.kallocP, typeP) : NULL;
   return DB_OK;

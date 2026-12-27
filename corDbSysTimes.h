@@ -62,6 +62,7 @@ extern CorNode* corDbTreeOut(CorAlloc* kaP, CorNode* storeP, int64_t entityCreat
 // then the times put back, after the lock, on the request's own copy. *createdAtP: what Finish needs.
 //
 extern CorNode* corDbEntityCopy(CorAlloc* kaP, CorNode* storeP, int64_t* createdAtP);
+extern CorNode* corDbEntityCopyOneAttr(CorAlloc* kaP, CorNode* storeP, const char* attrName, int64_t* createdAtP);
 extern void     corDbEntityCopyFinish(CorAlloc* kaP, CorNode* copyP, int64_t createdAt);
 extern void     corDbEntityCopyFinishNoAttrTimes(CorAlloc* kaP, CorNode* copyP, int64_t createdAt);
 
