@@ -76,7 +76,7 @@ $(error COR_WITH_TROE_CORDB is 1 or 0, not '$(COR_WITH_TROE_CORDB)')
 endif
 
 INCLUDE       = -I$(COR_LIBS) -I$(CORAINE)/src/lib -I$(CORAINE)/src/plugins
-DEFINES       = -DLOG_ON -DCOR_FEATURE_SUBSCRIPTIONS=$(COR_FEATURE_SUBSCRIPTIONS) -DCOR_FEATURE_REGISTRATIONS=$(COR_FEATURE_REGISTRATIONS) -DCOR_FEATURE_TYPE_INDEX=$(COR_FEATURE_TYPE_INDEX) -DCOR_FEATURE_DB_INDEXES=$(COR_FEATURE_DB_INDEXES) -DCOR_FEATURE_GEOQ=$(COR_WITH_GEOQ) -DCOR_FEATURE_TROE_CORDB=$(COR_WITH_TROE_CORDB) -DCOR_DB_TENANT_RELEASE=$(COR_DB_TENANT_RELEASE)
+DEFINES       = -DLOG_ON -DCOR_FEATURE_SUBSCRIPTIONS=$(COR_FEATURE_SUBSCRIPTIONS) -DCOR_FEATURE_REGISTRATIONS=$(COR_FEATURE_REGISTRATIONS) -DCOR_FEATURE_TYPE_INDEX=$(COR_FEATURE_TYPE_INDEX) -DCOR_FEATURE_DB_INDEXES=$(COR_FEATURE_DB_INDEXES) -DCOR_FEATURE_GEOQ=$(COR_WITH_GEOQ) -DCOR_FEATURE_TROE_CORDB=$(COR_WITH_TROE_CORDB) -DCOR_DB_TENANT_RELEASE=$(COR_DB_TENANT_RELEASE) -DCOR_DB_ENTITY_ATTR=$(COR_DB_ENTITY_ATTR)
 # The current-state plugin's version; troe/corDbRegister.c defines its own
 VERSION_DEF   = -DPLUGIN_VERSION=\"0.2.0\"
 CFLAGS        = -Wall -Werror -Wundef -fPIC $(INCLUDE) $(DEFINES) -MMD -MP $(EXTRA_CFLAGS)
@@ -143,6 +143,9 @@ ENTITYQUERY   = $(CORAINE)/src/plugins/shared/dbEntityQuery.c
 # (COR_DB_TENANT_RELEASE=1); a coraine checkout from before it builds the plugin without - as before,
 # a released tenant's store is then not freed.
 #
+# DbDriver.entityAttrRetrieve - an entity with one of its attributes - the same way (COR_DB_ENTITY_ATTR=1).
+#
+COR_DB_ENTITY_ATTR    = $(if $(shell grep -s -l 'DbEntityAttrRetrieveFunc' $(CORAINE)/src/lib/db/DbDriver.h),1,0)
 COR_DB_TENANT_RELEASE = $(if $(shell grep -s -l 'DbTenantReleaseFunc' $(CORAINE)/src/lib/db/DbDriver.h),1,0)
 
 #

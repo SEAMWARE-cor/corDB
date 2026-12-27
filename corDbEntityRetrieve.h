@@ -25,6 +25,14 @@ extern int corDbEntityRetrieve(Tenant* tenantP, const char* entityId, CorNode** 
 
 // -----------------------------------------------------------------------------
 //
+// corDbEntityAttrRetrieve - the entity with one of its attributes
+//
+extern int corDbEntityAttrRetrieve(Tenant* tenantP, const char* entityId, const char* attrName, CorNode** entityPP);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbEntityTypes - the entity's "type" alone (DbDriver.entityTypes)
 //
 extern int corDbEntityTypes(Tenant* tenantP, const char* entityId, CorNode** typePP);
