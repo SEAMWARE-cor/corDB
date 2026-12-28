@@ -347,6 +347,14 @@ static bool passedBy(CorDbPersist* pP)
 
 // -----------------------------------------------------------------------------
 //
+// DROPPED - what the directory of a tenant being dropped is called, before its name; no tenant's own begins with a '.'
+//
+#define DROPPED  ".dropped-"
+
+
+
+// -----------------------------------------------------------------------------
+//
 // tenantDir - the tenant's directory name, escaped (see the top of the file); a reserved tenant's after "_r-"
 //
 static void tenantDir(const char* name, bool reserved, char* out, int outSize)
@@ -908,6 +916,8 @@ static CompressItem*    compressV     = NULL;
 static int              compressN     = 0;
 static int              compressSize  = 0;
 static bool             compressDue   = false;        // under flushMutex: the snapshot thread has segments waiting
+static pthread_cond_t   compressedCond = PTHREAD_COND_INITIALIZER;
+static char             compressingDir[512] = "";     // under compressMutex: the directory of the one being compressed
 
 static void compressQueue(const char* path, const char* dir)
 {
@@ -1027,6 +1037,31 @@ static void compressFile(const char* path, const char* dir)
   }
 }
 
+//
+// compressForget - a directory's segments no longer wait, and none is being compressed: its names can be used again
+//
+static void compressForget(const char* dir)
+{
+  int kept = 0;
+
+  pthread_mutex_lock(&compressMutex);
+
+  for (int ix = 0; ix < compressN; ix++)
+  {
+    if (strcmp(compressV[ix].dir, dir) == 0)
+      continue;
+    if (kept != ix)
+      compressV[kept] = compressV[ix];
+    ++kept;
+  }
+  compressN = kept;
+
+  while (strcmp(compressingDir, dir) == 0)
+    pthread_cond_wait(&compressedCond, &compressMutex);
+
+  pthread_mutex_unlock(&compressMutex);
+}
+
 static void compressDrain(void)
 {
   for (;;)
@@ -1034,12 +1069,18 @@ static void compressDrain(void)
     CompressItem item;
 
     pthread_mutex_lock(&compressMutex);
+    if (compressingDir[0] != 0)
+    {
+      compressingDir[0] = 0;
+      pthread_cond_broadcast(&compressedCond);
+    }
     if (compressN == 0)
     {
       pthread_mutex_unlock(&compressMutex);
       return;
     }
     item = compressV[--compressN];
+    strcpy(compressingDir, item.dir);
     pthread_mutex_unlock(&compressMutex);
 
     compressFile(item.path, item.dir);
@@ -3868,6 +3909,12 @@ static void syncWait(void* arg)
 
   while (true)
   {
+    if (passedBy(wP->pP))                              // dropped meanwhile: no flush comes, and nothing is left to keep
+    {
+      wP->synced = true;
+      break;
+    }
+
     uint64_t fromSeq     = __atomic_load_n(&wP->pP->failedFromSeq,     __ATOMIC_ACQUIRE);
     uint64_t fromHistSeq = __atomic_load_n(&wP->pP->failedFromHistSeq, __ATOMIC_ACQUIRE);
     bool     rewritten   = (__atomic_load_n(&wP->pP->histRewrites, __ATOMIC_ACQUIRE) != wP->histRewrites);
@@ -4020,6 +4067,36 @@ static bool unescape(const char* dir, char* out, int outSize)
 
 // -----------------------------------------------------------------------------
 //
+// dirDelete - a directory and the files in it; false: it is still there (errno says why)
+//
+static bool dirDelete(const char* dir)
+{
+  DIR* dirP = opendir(dir);
+
+  if (dirP == NULL)
+    return (errno == ENOENT);
+
+  struct dirent* entryP;
+  char           path[1400];
+
+  while ((entryP = readdir(dirP)) != NULL)
+  {
+    if ((strcmp(entryP->d_name, ".") == 0) || (strcmp(entryP->d_name, "..") == 0))
+      continue;
+
+    snprintf(path, sizeof(path), "%s/%s", dir, entryP->d_name);
+    if (unlink(path) != 0)
+      COR_W("corDB: '%s' not deleted: %s", path, strerror(errno));
+  }
+
+  closedir(dirP);
+  return (rmdir(dir) == 0);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistTenants - every tenant with a directory in --dbDir, created and loaded
 //
 // At start, before the broker loads its subscription and registration caches - which walk the
@@ -4044,6 +4121,16 @@ bool corDbPersistTenants(void)
 
   while ((errno = 0, entryP = readdir(dirP)) != NULL)
   {
+    if (strncmp(entryP->d_name, DROPPED, sizeof(DROPPED) - 1) == 0)   // a drop that did not get to its end (corDbPersistDrop)
+    {
+      char gone[1024];
+
+      snprintf(gone, sizeof(gone), "%s/%s", corDbDir, entryP->d_name);
+      if (dirDelete(gone) == false)
+        COR_W("corDB: '%s', of a dropped tenant, not deleted: %s", gone, strerror(errno));
+      continue;
+    }
+
     if ((entryP->d_name[0] == '.') || (strcmp(entryP->d_name, "_") == 0) || (strncmp(entryP->d_name, "_storageFormat", 14) == 0))
       continue;                                        // not a tenant: the default tenant's, the storage format (and its .tmp)
 
@@ -4230,6 +4317,18 @@ void corDbPersistClose(void)
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistDropping -
+//
+void corDbPersistDropping(CorDbPersist* pP)
+{
+  if (pP != NULL)
+    __atomic_store_n(&pP->dropped, true, __ATOMIC_RELEASE);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistDrop -
 //
 void corDbPersistDrop(CorDbPersist* pP)
@@ -4271,28 +4370,27 @@ void corDbPersistDrop(CorDbPersist* pP)
   pthread_mutex_unlock(&pP->mutex);
   pthread_mutex_unlock(&pP->ioMutex);
 
-  DIR* dirP = opendir(pP->dir);
+  compressForget(pP->dir);
 
-  if (dirP != NULL)
+  //
+  // Out of the tenants' directories in one step, on the disk before a file of it is deleted: whenever the broker ends, the next
+  // start has all of the tenant or nothing. What is left of it is deleted then
+  //
+  char gone[1024];
+
+  snprintf(gone, sizeof(gone), "%s/" DROPPED "%s", corDbDir, &pP->dir[strlen(corDbDir) + 1]);
+  dirDelete(gone);                                     // what an earlier drop of it left, if any
+
+  if (rename(pP->dir, gone) != 0)
   {
-    struct dirent* entryP;
-    char           path[1024];
-
-    while ((entryP = readdir(dirP)) != NULL)
-    {
-      if ((strcmp(entryP->d_name, ".") == 0) || (strcmp(entryP->d_name, "..") == 0))
-        continue;
-
-      snprintf(path, sizeof(path), "%s/%s", pP->dir, entryP->d_name);
-      if (unlink(path) != 0)
-        COR_W("corDB: dropping tenant '%s': '%s' not deleted: %s", pP->tenant, path, strerror(errno));
-    }
-
-    closedir(dirP);
+    COR_W("corDB: dropping tenant '%s': renaming its directory '%s': %s", pP->tenant, pP->dir, strerror(errno));
+    strcpy(gone, pP->dir);
   }
+  else if (syncMode != SyncNone)
+    syncDir(corDbDir);
 
-  if (rmdir(pP->dir) != 0)
-    COR_W("corDB: dropping tenant '%s': its directory '%s' not deleted: %s", pP->tenant, pP->dir, strerror(errno));
+  if (dirDelete(gone) == false)
+    COR_W("corDB: dropping tenant '%s': its directory '%s' not deleted: %s", pP->tenant, gone, strerror(errno));
   else
     COR_I("corDB: tenant '%s' dropped - its directory '%s' deleted", pP->tenant, pP->dir);
 }

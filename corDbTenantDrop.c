@@ -80,6 +80,7 @@ int corDbTenantDrop(Tenant* tenantP)
 
   CorDbPersist* persistP = storeP->persistP;
 
+  corDbPersistDropping(persistP);                      // before it is emptied: a snapshot of what is left is not one of the tenant
   storeP->persistP   = NULL;
   storeP->snapCursor = NULL;
 

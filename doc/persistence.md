@@ -38,7 +38,9 @@ Each needs the log; none changes its format (§ 7).
 ```
 
 **One directory per tenant** (`<--dbDir>/<tenant>/`, `_` for the default tenant): the lock, the store
-and the files are all per tenant already, and a tenant drop becomes a directory delete. Beside them,
+and the files are all per tenant already, and a tenant drop becomes a directory delete: renamed to
+`.dropped-<tenant>` first, then deleted - a broker that ends in the middle of it starts with all of the tenant
+or without it, and deletes the rest. Beside them,
 `<--dbDir>/_storageFormat`: the version of the files' format (§ 4a). A reserved tenant (coraine's
 `--reservedTenants`; corCep's rules) is in `<--dbDir>/_r-<tenant>/` - apart from every ordinary tenant's
 directory, which never holds a `_`; found at start, the directory reserves the name. Ordinary data always

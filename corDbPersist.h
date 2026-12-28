@@ -286,6 +286,15 @@ extern void corDbPersistClose(void);
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistDropping - the tenant is about to be emptied (under its write lock): from here on no snapshot of it is put in place,
+// and no request waits for its sync
+//
+extern void corDbPersistDropping(CorDbPersist* pP);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistDrop - a tenant's log dropped: marked, a snapshot in progress waited for (its store is empty
 // by now - corDbTenantDrop), the segments closed, every file and the directory deleted
 //
