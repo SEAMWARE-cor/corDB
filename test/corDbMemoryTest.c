@@ -17,12 +17,16 @@
 #include <string.h>                                      // strcmp, memset
 #include <sys/mman.h>                                    // mmap
 
+#include "corLog/corLogInit.h"                           // corLogInit
 #include "corNgsild/ldEntityMerge.h"                     // ldEntityMerge
 #include "corAlloc/corAlloc.h"                           // corAlloc
 #include "corRest/CorRestState.h"                        // corRest
 #include "corTree/corTreeBuilder.h"                      // corTreeArray, corTreeChildAdd
+#include "corTree/corTreeLookup.h"                       // corTreeLookup, corTreeChildRemove
 #include "db/DbQueryFilter.h"                            // DbQueryFilter
+#include "troe/TroeDriver.h"                             // TroeDriver
 
+#include "corDB/corDbGlobals.h"                          // corDbSyncInterval
 #include "corDB/corDbDoc.h"                             // corDbDocMerge
 #include "corDB/corDbHistory.h"                          // corDbHistoryOn
 #include "corDB/test/mocks.h"                            // mallocMock, callocMock, reallocMock
@@ -378,6 +382,137 @@ static void refusals(int ix)
 
   free(before);
   free(after);
+}
+
+
+
+
+// -----------------------------------------------------------------------------
+//
+// With the history: what was done is in it - or the log says that it could not be - and the next start has the same, or, when
+// there was no memory left at all and the log says so, what the history in memory misses
+//
+extern void troeRegister(TroeDriver* driverP);
+
+static const char* attrsText(CorNode* entityP)
+{
+  static const char* nameV[] = { "type", "createdAt", "modifiedAt", "scope" };
+
+  if (entityP == NULL)
+    return "none";
+
+  CorNode* copyP = membersSorted(entityP, 4);
+
+  for (int ix = 0; ix < 4; ix++)
+  {
+    CorNode* nP = corTreeLookup(copyP, nameV[ix]);
+
+    if (nP != NULL)
+      corTreeChildRemove(copyP, nP);
+  }
+
+  return text(copyP);
+}
+
+static void historyDumpTo(void* path)
+{
+  FILE*           fP     = fopen((const char*) path, "w");
+  TroeQueryFilter filter;
+  TroeRangeInfo   range;
+  CorNode*        arrayP = NULL;
+
+  request();
+  memset(&filter, 0, sizeof(filter));
+  memset(&range,  0, sizeof(range));
+  filter.timeproperty = "modifiedAt";
+  COR_CHECK_INT(troe.entityTemporalQuery(&tenant0, &filter, &arrayP, &range), TROE_OK);
+  for (CorNode* eP = arrayP->value.head; eP != NULL; eP = eP->next)
+    fprintf(fP, "%s\n", text(eP));
+  fclose(fP);
+}
+
+static long long logFrom;
+
+static bool*     saidP;                                   // shared: the log said that there was no memory
+
+static void oneWithHistory(void* arg)
+{
+  one((void*) dbPath("is"));
+
+  char*     log    = fileRead(dbPath("corDB.log"), NULL);
+  bool      said   = (strstr(&log[logFrom], "out of memory") != NULL);
+
+  *saidP = said;
+  request();
+
+  for (int ix = 1; (said == false) && (ix < 10); ix++)
+  {
+    char     id[20];
+    CorNode* storeP = NULL;
+    CorNode* atP    = NULL;
+
+    snprintf(id, sizeof(id), "urn:E:%d", ix);
+    db.entityRetrieve(&tenant0, id, &storeP);
+    troe.entityAtRetrieve(&tenant0, id, requestTime, TROE_AT_MODIFIED, &atP);
+    COR_CHECK_STR(attrsText(atP), attrsText(storeP));
+  }
+  free(log);
+
+  historyDumpTo(arg);
+}
+
+static void refusalsWithHistory(int ix)
+{
+  setenv("COR_TREE_HEAP", "malloc", 1);
+  corLogInit("corDB", testDir, false, "INFO", NULL, false, false);          // a log of this process' own
+  troeRegister(&troe);
+  if (functions[ix] == attrsSet)
+    unsetenv("COR_TREE_HEAP");
+
+  functionIx = ix;
+  sharedP    = __real_mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  saidP      = (bool*) &sharedP[10];
+
+  int allocationsOfIt = 0;
+
+  for (int mode = 0; mode < 2; mode++)
+  {
+    refuseOn = mode;
+
+    for (at = 0; at <= allocationsOfIt; at += (at == 0) ? 1 : testStep())
+    {
+      dirEmpty(dbDir);
+      long long len = 0;
+      char*     log = fileRead(dbPath("corDB.log"), &len);
+
+      if (log != NULL) free(log);
+      logFrom = len;
+
+      if (!COR_CHECK_INT(dbRun(DbCrash, oneWithHistory, (void*) dbPath("was")), DbRanOk) ||
+          !COR_CHECK_INT(dbRun(DbCrash, historyDumpTo, (void*) dbPath("next")), DbRanOk) ||
+          (!(refuseOn && *saidP) && !COR_CHECK(dumpsEqual(dbPath("next"), dbPath("was")))))
+      {
+        printf("  %s, allocation %d%s of %d refused\n", functionV[ix].name, at, refuseOn ? " and on" : "", allocationsOfIt);
+        return;
+      }
+
+      if (at == 0)
+      {
+        allocationsOfIt = sharedP[0];
+        COR_CHECK_INT(sharedP[1], DB_OK);
+      }
+    }
+  }
+}
+
+COR_TEST(noMemoryForAWriteWithHistory)
+{
+  for (int ix = 0; ix < FUNCTIONS; ix++)
+    functions[ix] = functionV[ix].function;
+
+  dbDirNew();
+  corDbSyncInterval = 1000;
+  dbParallel(9, refusalsWithHistory);                    // the functions that write entities
 }
 
 COR_TEST(noMemoryForAWrite)

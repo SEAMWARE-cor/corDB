@@ -50,11 +50,14 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   // and every other writer of the tenant waited them out (2026-09-30, corDB, 40 000 entities: 709
   // batches of 20 a second, p99 678 ms).
   //
-  CorNode** goneV = (CorNode**) calloc((N > 0) ? N : 1, sizeof(CorNode*));
-  bool      anyOk = false;
+  CorNode**     goneV = (CorNode**) calloc((N > 0) ? N : 1, sizeof(CorNode*));
+  CorDbHistDel* histV = corDbHistoryOn ? (CorDbHistDel*) calloc((N > 0) ? N : 1, sizeof(CorDbHistDel)) : NULL;
+  bool          anyOk = false;
 
-  if (goneV == NULL)
+  if ((goneV == NULL) || ((histV == NULL) && (corDbHistoryOn == true)))
   {
+    if (goneV != NULL) free(goneV);
+    if (histV != NULL) free(histV);
     for (int i = 0; i < N; i++)
       resultsV[i] = DB_ERR;                          // the broker reads these, not what is returned
     return DB_ERR;
@@ -63,23 +66,20 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   //
   // Their history records (--troe corDB), encoded before the lock
   //
-  CorDbHistDel* histV = corDbHistoryOn ? (CorDbHistDel*) calloc((N > 0) ? N : 1, sizeof(CorDbHistDel)) : NULL;
-
   for (int i = 0; (histV != NULL) && (i < N); i++)
     corDbHistoryDeletePrepare(&histV[i], idV[i], corRest.kallocP);
 
   {
     COR_DB_WRITE(tenantP);
 
-    if (corDbLockedStore == NULL)                        // no store: no log for it, or no memory
-    {
-      free(goneV);
-      if (histV != NULL) free(histV);
-      return DB_ERR;
-    }
-
     for (int i = 0; i < N; i++)
     {
+      if (corDbLockedStore == NULL)                      // no store: no log for it, or no memory
+      {
+        resultsV[i] = DB_ERR;
+        continue;
+      }
+
       CorNode* match = corDbIndexLookup(corDbLockedStore, idV[i]);
 
       if (match == NULL)
@@ -112,8 +112,10 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   free(goneV);
 
   for (int i = 0; (histV != NULL) && (i < N); i++)
-    free(histV[i].event.buf);
-  free(histV);
+  {
+    if (histV[i].event.buf != NULL) free(histV[i].event.buf);
+  }
+  if (histV != NULL) free(histV);
 
   return anyOk ? DB_OK : DB_ERR;
 }
