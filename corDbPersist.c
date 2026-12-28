@@ -2872,16 +2872,23 @@ static CorDbReplayed histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAll
 //
 // setAside - a segment after a gap: renamed <name>.torn, out of every later replay but kept
 //
-static void setAside(const char* path)
+static bool setAside(const char* path)
 {
   char torn[700];
 
   snprintf(torn, sizeof(torn), "%s.torn", path);
 
   if (rename(path, torn) == 0)
+  {
     COR_W("corDB: '%s' comes after a gap in the log - set aside as '%s', not replayed", path, torn);
-  else
-    COR_E("corDB: setting '%s' aside: %s", path, strerror(errno));
+    return true;
+  }
+
+  //
+  // Its name is the next segment's: the log would go on in it, after records that are not the log's
+  //
+  COR_E("corDB: setting '%s' aside: %s", path, strerror(errno));
+  return false;
 }
 
 
@@ -3305,7 +3312,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
 
     if (gap)
     {
-      setAside(path);
+      ok = setAside(path);
       continue;
     }
 
@@ -3340,7 +3347,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
 
     if (gap)
     {
-      setAside(path);
+      ok = setAside(path);
       continue;
     }
 
