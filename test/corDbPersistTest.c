@@ -160,9 +160,9 @@ static void cuts(int tail)                              // what follows the cut:
 
     const char* path = dbPath("db/_/log-000000.cor");
 
-    truncate(path, at);
+    COR_CHECK(truncate(path, at) == 0);
     if (tail == 1)
-      truncate(path, at + 5000);
+      COR_CHECK(truncate(path, at + 5000) == 0);
     else if (tail == 2)
     {
       long long len;
@@ -312,7 +312,7 @@ COR_TEST(snapshotCutAnywhereStopsTheStart)
       continue;                                          // between two records: the format has no mark at the end to tell
 
     dirCopy(dbPath("orig"), dbDir);
-    truncate(dbPath("db/_/snap-000001.cor"), at);
+    COR_CHECK(truncate(dbPath("db/_/snap-000001.cor"), at) == 0);
     if (!COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused))
       break;
     COR_CHECK(logHas("a damaged record at byte"));
@@ -324,8 +324,8 @@ COR_TEST(snapshotCutAnywhereStopsTheStart)
       continue;
 
     dirCopy(dbPath("orig"), dbDir);
-    truncate(dbPath("db/_/snap-000001.cor"), at);
-    truncate(dbPath("db/_/snap-000001.cor"), len);
+    COR_CHECK(truncate(dbPath("db/_/snap-000001.cor"), at) == 0);
+    COR_CHECK(truncate(dbPath("db/_/snap-000001.cor"), len) == 0);
 
     int endsNow[500];
     if (recordEnds(dbPath("db/_/snap-000001.cor"), endsNow, 500) == n)
@@ -342,8 +342,8 @@ COR_TEST(snapshotCutAnywhereStopsTheStart)
   // Whole records, then zeros: the file is as long as it was written, and not what was written
   //
   dirCopy(dbPath("orig"), dbDir);
-  truncate(dbPath("db/_/snap-000001.cor"), endV[n - 2]);
-  truncate(dbPath("db/_/snap-000001.cor"), len);
+  COR_CHECK(truncate(dbPath("db/_/snap-000001.cor"), endV[n - 2]) == 0);
+  COR_CHECK(truncate(dbPath("db/_/snap-000001.cor"), len) == 0);
   COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused);
 
   free(buf);
@@ -464,7 +464,7 @@ COR_TEST(aTornRecordInAnOlderSegmentStopsTheStart)
   segment(dbPath("db/_/log-000000.cor"), 1, 0, 3, false);
   segment(dbPath("db/_/log-000001.cor"), 4, 10, 3, false);
   free(fileRead(dbPath("db/_/log-000000.cor"), &len));
-  truncate(dbPath("db/_/log-000000.cor"), len - 3);
+  COR_CHECK(truncate(dbPath("db/_/log-000000.cor"), len - 3) == 0);
   COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused);
   COR_CHECK(logHas("the broker does not start on a store it cannot trust"));
 }

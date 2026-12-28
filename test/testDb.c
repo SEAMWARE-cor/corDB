@@ -891,8 +891,14 @@ static const char* attrRandom(void)
   int         v   = rnd(1000);
   int         len;
 
-  switch (rnd(7))
+  if (rnd(4) == 0)                                       // a value that several entities have
+    v = rnd(6);
+
+  switch (rnd(10))
   {
+  case 7:  len = snprintf(out, 400, "{'type':'Property','value':[%d,'s%d',%s,%d.5,%d]", v, v, (v % 2) ? "true" : "false", v, v);  break;
+  case 8:  len = snprintf(out, 400, "{'type':'Property','value':%s", (v % 2) ? "true" : "false");                                break;
+  case 9:  len = snprintf(out, 400, "{'type':'Property','value':-%d.5", v);                                                     break;
   case 0:  len = snprintf(out, 400, "{'type':'Property','value':%d", v);                                                        break;
   case 1:  len = snprintf(out, 400, "{'type':'Property','value':'s%d','observedAt':'2026-01-01T00:00:%02dZ'", v, v % 60);        break;
   case 2:  len = snprintf(out, 400, "{'type':'Relationship','object':'urn:E:%d'", v);                                            break;
@@ -963,7 +969,7 @@ static void merged(Tenant* tP, int id)
 static void bulk(Tenant* tP, int kind)
 {
   int           n        = 1 + rnd(4);
-  int           first    = rnd(8);
+  int           first    = rnd(randomIds - 2);
   CorNode*      arrayP   = corTreeArray(corRest.kallocP, NULL);
   int           resultsV[4] = { DB_OK, DB_OK, DB_OK, DB_OK };
   const char*   idV[4];
@@ -997,9 +1003,11 @@ static void bulk(Tenant* tP, int kind)
   }
 }
 
+int randomIds = 10;
+
 void randomWrite(Tenant* tP)
 {
-  int           id     = rnd(10);
+  int           id     = rnd(randomIds);
   LdMergeReport report = { NULL };
 
   request();

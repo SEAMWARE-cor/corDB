@@ -241,14 +241,18 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
       if (vcN >= 0)
       {
         //
-        // The candidates after the position's place in the store - or the last before it, backwards
+        // The candidates after the position's place in the store - or the last before it, backwards. An entity without a
+        // value of a declared attribute (it had one when the page before was made) has no place in the index: the walk
         //
         int64_t posSeq = corDbValueIndexSeq(vxP, posP);
+
+        if (posSeq < 0)
+          vcN = -1;
 
         while ((vcIx < vcN) && (vcV[vcIx].seq <= posSeq))
           ++vcIx;
 
-        if (back)
+        if (back && (vcN >= 0))
         {
           while ((vcIx > 0) && (vcV[vcIx - 1].seq >= posSeq))
             --vcIx;

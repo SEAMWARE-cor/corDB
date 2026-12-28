@@ -115,5 +115,6 @@ extern unsigned rnd(unsigned n);
 //               registrations and documents, one at a time and in batches
 //
 extern void randomWrite(Tenant* tP);
+extern int  randomIds;                                   // on how many entities: 10
 
 #endif  // CORDB_TEST_TESTDB_H_
