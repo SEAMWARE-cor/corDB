@@ -24,6 +24,7 @@
 
 #include "corDB/corDbGlobals.h"                          // corDbSync
 #include "corDB/corDbHistory.h"                          // corDbHistoryOn
+#include "corDB/corDbLog.h"                              // corDbLogEncode
 
 #include "mocks.h"                                       // openMock
 #include "testDb.h"                                      // dbRun
@@ -135,6 +136,74 @@ static void someWritesAndDump(void* path)
   allDumpTo(path);
 }
 
+//
+// lastRecord - where the records of a file end, and the sequence number of the last one
+//
+static uint64_t lastRecord(const char* path, char** bufP, long long* endP)
+{
+  CorDbLogRecord rec = { 0 };
+  long long      len = 0;
+  int            off = 0;
+  uint64_t       seq = 0;
+
+  *bufP = fileRead(path, &len);
+  while ((*bufP != NULL) && (corDbLogNext(*bufP, (int) len, &off, corRest.kallocP, &rec) == CorDbLogOk))
+    seq = rec.seq;
+  *endP = off;
+  return seq;
+}
+
+//
+// recordAdd - a record at the end of a file's, 'ahead' after the number that is next
+//
+static void recordAdd(const char* path, CorDbLogOp op, int ahead, CorNode* bodyP)
+{
+  char*        buf;
+  long long    end;
+  uint64_t     seq = lastRecord(path, &buf, &end);
+  CorBinBuffer out = { NULL, 0, 0 };
+
+  COR_CHECK(corDbLogEncode(&out, op, seq + 1 + ahead, requestTime, bodyP));
+  char* all = malloc(end + out.len + 1);
+  if (end > 0)
+    memcpy(all, buf, end);
+  memcpy(&all[end], out.buf, out.len);
+  fileWrite(path, all, end + out.len);
+  free(all);
+  free(buf);
+  free(out.buf);
+}
+
+static const char* newest(const char* kind)              // the open segment of the default tenant's log, or history
+{
+  int n = 0;
+
+  while (fileIs(dbPath("db/_/%s-%06d.cor", kind, n)) == false)
+    ++n;
+  while (fileIs(dbPath("db/_/%s-%06d.cor", kind, n + 1)))
+    ++n;
+  return dbPath("db/_/%s-%06d.cor", kind, n);
+}
+
+static bool gaps = false;                                // records that are not after the last one, and a segment after them
+
+static void gapsMake(void)
+{
+  static const char* kindV[] = { "log", "hist" };
+
+  for (int ix = 0; ix < 2; ix++)
+  {
+    const char* path = newest(kindV[ix]);
+    int         n    = atoi(strrchr(path, '-') + 1);
+
+    request();
+    CorNode* bodyP = (ix == 0) ? entity("{'id':'urn:lost','type':'T'}") : json("{'id':'urn:lost','type':'T','entityOp':'created','at':5}");
+    CorDbLogOp op  = (ix == 0) ? CorDbLogEntityPut : CorDbLogHistInstance;
+    recordAdd(path, op, 3, bodyP);
+    recordAdd(dbPath("db/_/%s-%06d.cor", kindV[ix], n + 1), op, 900, bodyP);
+  }
+}
+
 static void storeNew(void)
 {
   rndSeed(5);
@@ -143,6 +212,8 @@ static void storeNew(void)
   fileWrite(dbPath("db/_/snap-000009.tmp"), "x", 1);
   fileWrite(dbPath("db/_/hist-000009.tmp"), "x", 1);
   fileWrite(dbPath("db/_/log-000000.cor.ztmp"), "x", 1);
+  if (gaps)
+    gapsMake();
 }
 
 static void countOff(void* path)
@@ -190,6 +261,59 @@ COR_TEST(eachCallOfAStart)
   dbDirNew();
   troeRegister(&troe);
   dbParallel(8, callsOfAStart);
+}
+
+COR_TEST(eachCallOfAStartWithGaps)
+{
+  dbDirNew();
+  troeRegister(&troe);
+  gaps = true;
+  dbParallel(8, callsOfAStart);
+}
+
+//
+// A segment after a gap that cannot be set aside has the name of the next one: the store does not start on it - a snapshot rolls
+// the log into that file, and the next start would stop at the old record in it
+//
+static int renameTornFails(const char* from, const char* to)
+{
+  if (strstr(to, ".torn") != NULL)
+  {
+    errno = EACCES;
+    return -1;
+  }
+  return __real_rename(from, to);
+}
+
+static void rolledAndWritten(void* path)
+{
+  int   len = 300 * 1024;
+  char* big = malloc(len + 1);
+
+  memset(big, 'x', len);
+  big[len] = 0;
+  for (int ix = 0; ix < 8; ix++)
+    COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:big:%d','type':'T','p':{'type':'Property','value':'%s'}}", ix, big), DB_OK);
+  free(big);
+  for (int ms = 0; (ms < 5000) && (fileIs(dbPath("db/_/snap-000002.cor")) == false); ms++)
+    msSleep(1);
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:last','type':'T'}"), DB_OK);
+  allDumpTo(path);
+}
+
+COR_TEST(aSegmentNotSetAside)
+{
+  dbDirNew();
+  troeRegister(&troe);
+  corDbSyncInterval  = 5;
+  corDbSnapshotEvery = 1;
+  gaps               = true;
+  storeNew();
+  renameMock = renameTornFails;
+  if (dbRun(DbCrash, rolledAndWritten, (void*) dbPath("before")) == DbRefused)
+    renameMock = __real_rename;
+  COR_CHECK_INT(dbRun(DbCrash, allDumpTo, (void*) dbPath("is")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("is"), dbPath("before")));
 }
 
 COR_TEST(theAllocationsOfAStart)
@@ -322,6 +446,122 @@ COR_TEST(whatDoesNotStart)
   COR_CHECK(logHas("has no storage format recorded"));
   fileWrite(dbPath("db/_storageFormat"), "1", 1);
   COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// Records that are whole, and say nothing that can be done: the log tells, and what comes after them is there
+//
+COR_TEST(recordsThatDoNotApply)
+{
+  static const struct { int op; const char* body; } histV[] =
+  {
+    { CorDbLogEntityPut,    "{'id':'urn:e','type':'T'}"                                        },
+    { CorDbLogHistInstance, "{'id':'urn:e','type':'T'}"                                        },
+    { CorDbLogHistInstance, "{'id':1,'attr':'p','instance':{}}"                                },
+    { CorDbLogHistInstance, "{'id':'urn:e','attr':'p'}"                                        },
+    { CorDbLogHistInstance, "{'id':'urn:e','histOp':1}"                                        },
+    { CorDbLogHistInstance, "{'histOp':'types'}"                                               },
+    { CorDbLogHistInstance, "{'id':'urn:nobody','histOp':'types','type':'T'}"                  },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'types'}"                              },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'types','type':1}"                     },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'attrRemoved','attr':'none'}"          },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'instanceRemoved','attr':'p'}"         },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'instanceRemoved','attr':'p','instanceId':'urn:none'}"  },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'instanceModified','attr':'p','instanceId':'urn:i'}"    },
+    { CorDbLogHistInstance, "{'id':'urn:known','histOp':'something','attr':'p','instanceId':'urn:i'}"           }
+  };
+
+  dbDirNew();
+  troeRegister(&troe);
+  COR_CHECK_INT(dbRun(DbClose, allDumpTo, (void*) dbPath("before")), DbRanOk);    // with the second tenant
+
+  char path[200];
+  snprintf(path, sizeof(path), "%s/_/hist-000000.cor", dbDir);
+  request();
+  recordAdd(path, CorDbLogHistInstance, 0, json("{'id':'urn:known','type':'T','attr':'p','instanceId':'urn:i','instance':{'type':'Property','value':1,'createdAt':5,'modifiedAt':5}}"));
+  COR_CHECK_INT(dbRun(DbCrash, allDumpTo, (void*) dbPath("before")), DbRanOk);
+
+  char* was = fileRead(dbPath("before"), NULL);
+  COR_CHECK((was != NULL) && (strstr(was, "urn:known") != NULL) && (strstr(was, "\"value\":1") != NULL));
+
+  for (unsigned ix = 0; ix < sizeof(histV) / sizeof(histV[0]); ix++)
+  {
+    request();
+    recordAdd(path, histV[ix].op, 0, json("%s", histV[ix].body));
+    COR_CHECK_INT(dbRun(DbCrash, allDumpTo, (void*) dbPath("is")), DbRanOk);
+    if (!COR_CHECK(dumpsEqual(dbPath("is"), dbPath("before"))))
+      printf("  %s\n", histV[ix].body);
+  }
+  COR_CHECK(logHas("is not a history record"));
+  COR_CHECK(logHas("is incomplete"));
+
+  request();                                             // and the ones after them do
+  recordAdd(path, CorDbLogHistInstance, 0, json("{'id':'urn:late','type':'T','attr':'p','instance':{'type':'Property','value':2,'createdAt':5,'modifiedAt':5}}"));
+  COR_CHECK_INT(dbRun(DbCrash, allDumpTo, (void*) dbPath("is")), DbRanOk);
+  char* is = fileRead(dbPath("is"), NULL);
+  COR_CHECK((is != NULL) && (strstr(is, "urn:late") != NULL));
+  free(is);
+  free(was);
+
+  // Without --troe corDB: the history is left as it is
+  long long len = 0;
+  long long now = 0;
+  char*     h1  = fileRead(path, &len);
+  corDbHistoryOn = false;
+  COR_CHECK_INT(dbRun(DbClose, someWrites, NULL), DbRanOk);
+  COR_CHECK(logHas("this broker runs without --troe corDB - left as it is"));
+  char*     h2  = fileRead(path, &now);
+  COR_CHECK((now == len) && (h2 != NULL) && (memcmp(h1, h2, len) == 0));
+  free(h1);
+  free(h2);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// --dbDir: relative, with parents to be made
+//
+static void oneWrite(void* arg)  { COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:1','type':'T'}"), DB_OK); }
+static void oneThere(void* arg)  { char* is = dbDump(&tenant0); COR_CHECK(strstr(is, "urn:E:1") != NULL); free(is); }
+
+COR_TEST(whereItIs)
+{
+  static char longDir[900];
+  int         len;
+
+  dbDirNew();
+  COR_CHECK_INT(chdir(testDir), 0);
+
+  static const char* dirV[] = { "here", "a/b/c", "./d//e/" };
+  for (int ix = 0; ix < 3; ix++)
+  {
+    corDbDir = (char*) dirV[ix];
+    COR_CHECK_INT(dbRun(DbCrash, oneWrite, NULL), DbRanOk);
+    COR_CHECK_INT(dbRun(DbCrash, oneThere, NULL), DbRanOk);
+    COR_CHECK(fileIs(dbPath("%s/_storageFormat", dirV[ix])));
+  }
+
+  // Every length, up to too long: a store whose names are not cut, or none
+  bool refusedOne = false;
+  for (int n = 440; n < 620; n += 4)
+  {
+    len = snprintf(longDir, sizeof(longDir), "%s", testDir);
+    while (len < n)
+      len += snprintf(&longDir[len], sizeof(longDir) - len, "/%.*s", (n - len - 1 < 100) ? ((n - len > 1) ? n - len - 1 : 1) : 100,
+                      "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
+    corDbDir = longDir;
+    DbRan ran = dbRun(DbClose, oneWrite, NULL);
+    if (ran == DbRefused)
+      refusedOne = true;
+    else if (!COR_CHECK_INT(ran, DbRanOk) || !COR_CHECK_INT(dbRun(DbCrash, oneThere, NULL), DbRanOk))
+      printf("  --dbDir of %d bytes\n", len);
+  }
+  COR_CHECK(refusedOne);
+  COR_CHECK_INT(chdir("/"), 0);
 }
 
 static void* noLibrary(const char* file, int mode)  { return NULL; }
