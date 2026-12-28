@@ -165,8 +165,7 @@ void dbDirNew(void)
   failuresP = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   startedP  = &failuresP[1];                             // [2...]: dbParallel's processes'
 
-  snprintf(logPath, sizeof(logPath), "%s/corDB.log", testDir);
-  corLogInit("corDB", testDir, false, "INFO", NULL, false, false);
+  logNew();
 
   corAllocBufferInit(&contextAlloc, contextBuffer, sizeof(contextBuffer), 256 * 1024, NULL, "context");
   if ((corLdInit(&contextAlloc, NULL, noDownload, NULL) != 0) || (ldCoreTermIdsInit(&contextAlloc) != 0) || (ldInit() != 0))
@@ -471,6 +470,18 @@ int dirCount(const char* path, const char* prefix)
   closedir(dirP);
 
   return n;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// logNew -
+//
+void logNew(void)
+{
+  snprintf(logPath, sizeof(logPath), "%s/corDB.log", testDir);
+  corLogInit("corDB", testDir, false, "INFO", NULL, false, false);
 }
 
 

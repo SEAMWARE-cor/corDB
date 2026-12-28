@@ -17,7 +17,6 @@
 #include <string.h>                                      // strcmp, memset
 #include <sys/mman.h>                                    // mmap
 
-#include "corLog/corLogInit.h"                           // corLogInit
 #include "corNgsild/ldEntityMerge.h"                     // ldEntityMerge
 #include "corAlloc/corAlloc.h"                           // corAlloc
 #include "corRest/CorRestState.h"                        // corRest
@@ -464,7 +463,7 @@ static void oneWithHistory(void* arg)
 static void refusalsWithHistory(int ix)
 {
   setenv("COR_TREE_HEAP", "malloc", 1);
-  corLogInit("corDB", testDir, false, "INFO", NULL, false, false);          // a log of this process' own
+  logNew();
   troeRegister(&troe);
   if (functions[ix] == attrsSet)
     unsetenv("COR_TREE_HEAP");

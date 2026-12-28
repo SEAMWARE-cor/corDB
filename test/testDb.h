@@ -69,6 +69,7 @@ extern int         dirCount(const char* path, const char* prefix);              
 extern char*       fileRead(const char* path, long long* lenP);                            // zero-terminated; NULL: none
 extern void        fileWrite(const char* path, const char* buf, long long len);
 extern bool        fileIs(const char* path);
+extern void        logNew(void);                                                          // for a process of dbParallel: a log of its own
 extern bool        logHas(const char* text);                                               // the broker's log, all lives of the test
 extern int         testStep(void);                                                         // COR_DB_TEST_STEP, 1
 extern void        msSleep(int ms);

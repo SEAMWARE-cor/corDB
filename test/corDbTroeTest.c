@@ -1191,7 +1191,7 @@ static void noRoom(void* argP)
 
 static void repaired(void* argP)
 {
-  noRoom(NULL);
+  noRoom((void*) "temporal");
 }
 
 COR_TEST(theHistoryWrittenAnew)
