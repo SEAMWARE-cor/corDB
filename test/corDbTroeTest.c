@@ -16,6 +16,7 @@
 
 #include "corNgsild/LdGeoRel.h"                          // LdGeoNear
 #include "corNgsild/ldCheckDateTime.h"                   // ldIsoToNanoseconds
+#include "corNgsild/ldEntityMerge.h"                     // ldEntityMerge
 #include "corNgsild/ldQParse.h"                          // ldQParseStored
 #include "corNgsild/ldSysTimestamp.h"                    // ldSysTimestampToIso
 #include "corNgsild/ldTypes.h"                           // LdAttrLanguageProperty
@@ -424,6 +425,108 @@ COR_TEST(theKindsOfAttributes)
 {
   troeNew();
   COR_CHECK_INT(dbRun(DbCrash, theKinds, NULL), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// What an entity has beside its attributes - its Scope, its expiresAt -: set, changed, as it was, gone; by a replace, and by a
+// merge. And a time as the store keeps it, a number and its form
+//
+static const char* scopes(CorNode* entityP)              // of each instance: its value, or its languageMap
+{
+  char* buf = corAlloc(corRest.kallocP, 1000);
+  int   len = 0;
+
+  buf[0] = 0;
+  CorNode* sP = corTreeLookup(entityP, "scope");
+  for (CorNode* iP = (sP != NULL) ? sP->value.head : NULL; iP != NULL; iP = iP->next)
+    len += snprintf(&buf[len], 1000 - len, "%s ", text(corTreeLookup(iP, "value")));
+  return buf;
+}
+
+static int replaced(const char* fmt, const char* more)
+{
+  CorNode* oldP = NULL;
+
+  request();
+  return db.entityReplace(&tenant0, "urn:e", entity(fmt, more), &oldP);
+}
+
+static int merged(const char* json)
+{
+  CorNode*      mergedP = NULL;
+  LdMergeReport report  = { NULL };
+
+  request();
+  db.entityRetrieve(&tenant0, "urn:e", &mergedP);
+  COR_CHECK(ldEntityMerge(mergedP, entity("%s", json), &report, corRest.requestStartTime, corRest.kallocP));
+  return db.entityChangesApply(&tenant0, "urn:e", mergedP, &report);
+}
+
+static void besideTheAttributes(void* argP)
+{
+  static const char* e      = "{'id':'urn:e','type':'T'%s}";
+  TroeQueryFilter    filter = filterNew();
+
+  COR_CHECK_INT(entityPut(&tenant0, e, ",'scope':['/a','/b'],'expiresAt':1767225600000000000"), DB_OK);
+  COR_CHECK_INT(replaced(e, ",'scope':['/a','/b'],'expiresAt':1767225600000000000"), DB_OK);      // the same
+  COR_CHECK_INT(replaced(e, ",'scope':['/a','/c'],'expiresAt':1767225660000000000"), DB_OK);
+  COR_CHECK_INT(replaced(e, ",'scope':['/a','/c','/d'],'expiresAt':1767225660000000000"), DB_OK);
+  COR_CHECK_INT(replaced(e, ",'scope':'/a'"), DB_OK);
+  COR_CHECK_INT(replaced(e, ",'scope':'/a'"), DB_OK);
+  COR_CHECK_INT(replaced(e, ""), DB_OK);
+
+  CorNode* entityP = retrieve("urn:e", &filter, TROE_OK);
+  COR_CHECK_STR(scopes(entityP), "[\"/a\",\"/b\"] [\"/a\",\"/c\"] [\"/a\",\"/c\",\"/d\"] \"/a\" \"urn:ngsi-ld:null\" ");
+  COR_CHECK_STR(values(entityP, "expiresAtHistory"), "\"2026-01-01T00:00:00Z\" \"2026-01-01T00:01:00Z\" \"urn:ngsi-ld:null\"");
+  COR_CHECK(corTreeLookup(corTreeLookup(entityP, "expiresAtHistory")->value.tail, "deletedAt") != NULL);
+
+  // By a merge
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:f','type':'T'}"), DB_OK);
+  request();
+  COR_CHECK_INT(db.entityDelete(&tenant0, "urn:e"), DB_OK);
+  request();
+  COR_CHECK_INT(troe.entityTemporalDelete(&tenant0, "urn:e"), TROE_OK);
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:e','type':'T'}"), DB_OK);
+  COR_CHECK_INT(merged("{'scope':'/m','expiresAt':1767225600000000000,'p':{'type':'Property','value':1}}"), DB_OK);
+  COR_CHECK_INT(merged("{'p':{'type':'Property','value':2}}"), DB_OK);
+  COR_CHECK_INT(merged("{'scope':'/n','expiresAt':1767225660000000000}"), DB_OK);
+  COR_CHECK_INT(merged("{'scope':'urn:ngsi-ld:null','expiresAt':'urn:ngsi-ld:null','p':'urn:ngsi-ld:null'}"), DB_OK);
+  entityP = retrieve("urn:e", &filter, TROE_OK);
+  COR_CHECK_STR(scopes(entityP), "\"/m\" \"/n\" \"urn:ngsi-ld:null\" ");
+  COR_CHECK_STR(values(entityP, "expiresAtHistory"), "\"2026-01-01T00:00:00Z\" \"2026-01-01T00:01:00Z\" \"urn:ngsi-ld:null\"");
+  COR_CHECK_STR(values(entityP, "p"), "1 2 \"urn:ngsi-ld:null\"");
+
+  // Times, as the store keeps them
+  static const char* formV[][3] =
+  {
+    { "'@form':'Time',", "36005000000000",       "timeValue"     },
+    { "'@form':'Date',", "1767225600000000000",  "dateValue"     },
+    { "",                "1767225600000000000",  "dateTimeValue" }
+  };
+  static const char* renderedV[] = { "10:00:05Z", "2026-01-01", "2026-01-01T00:00:00Z" };
+  for (int ix = 0; ix < 3; ix++)
+  {
+    char id[20];
+    snprintf(id, sizeof(id), "urn:time:%d", ix);
+    COR_CHECK_INT(entityPut(&tenant0, "{'id':'%s','type':'T','t':{'type':'TemporalProperty',%s'value':%s}}", id, formV[ix][0], formV[ix][1]), DB_OK);
+    CorNode* instP = corTreeLookup(retrieve(id, &filter, TROE_OK), "t")->value.head;
+    CorNode* vP    = corTreeLookup(instP, formV[ix][2]);
+    if (COR_CHECK((vP != NULL) && (vP->type == CorString)))
+      COR_CHECK_STR(vP->value.s, renderedV[ix]);
+    else
+      printf("  %s\n", text(instP));
+    COR_CHECK(corTreeLookup(instP, "@form") == NULL);
+    COR_CHECK(corTreeLookup(instP, "value") == NULL);
+  }
+}
+
+COR_TEST(scopeExpiresAtAndTimes)
+{
+  troeNew();
+  COR_CHECK_INT(dbRun(DbCrash, besideTheAttributes, NULL), DbRanOk);
 }
 
 

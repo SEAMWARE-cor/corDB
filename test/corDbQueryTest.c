@@ -450,6 +450,53 @@ static bool orderCheck(Tenant* tP)
 
 
 
+//
+// timesOut - an entity without the createdAt and modifiedAt of its attributes, and of what is in them
+//
+static void timesOut(CorNode* nodeP, int level)
+{
+  CorNode* nextP;
+
+  if ((nodeP->type != CorObject) && (nodeP->type != CorArray))
+    return;
+
+  for (CorNode* mP = nodeP->value.head; mP != NULL; mP = nextP)
+  {
+    nextP = mP->next;
+    if ((level > 0) && (mP->name != NULL) && ((strcmp(mP->name, "createdAt") == 0) || (strcmp(mP->name, "modifiedAt") == 0)))
+      corTreeChildRemove(nodeP, mP);
+    else
+      timesOut(mP, level + 1);
+  }
+}
+
+COR_TEST(withoutTheTimesOfAttributes)
+{
+  dbDirNew();
+  if (!COR_CHECK(dbInitHere()))
+    return;
+
+  rndSeed(11);
+  for (int ix = 0; ix < 600; ix++)
+  {
+    DbQueryFilter filter = { 0 };
+    CorNode*      isP    = NULL;
+    CorNode*      beP    = NULL;
+
+    randomWrite(&tenant0);
+    filter.unpaged     = true;
+    COR_CHECK_INT(db.entityQuery(&tenant0, &filter, &beP), DB_OK);
+    filter.noAttrTimes = true;
+    COR_CHECK_INT(db.entityQuery(&tenant0, &filter, &isP), DB_OK);
+    for (CorNode* eP = beP->value.head; eP != NULL; eP = eP->next)
+      timesOut(eP, 0);
+    for (CorNode* eP = isP->value.head; eP != NULL; eP = eP->next)
+      timesOut(eP, 0);                                   // an attribute written after its entity may have its own
+    if (!COR_CHECK_STR(text(membersSorted(isP, 6)), text(membersSorted(beP, 6))))
+      return;
+  }
+}
+
 COR_TEST(asAWalkOfTheStore)
 {
   const char* declaredV[] = { "", "urn:temp", "urn:temp urn:level", "urn:level urn:x:1 urn:temp:Room" };
