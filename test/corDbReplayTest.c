@@ -25,7 +25,7 @@ static bool replay(CorDbLogOp op, CorNode* bodyP)
 {
   CorDbLogRecord rec = { op, ++seq, requestTime, bodyP };
 
-  return corDbReplay(corDbStoreOf(&tenant0), &rec);
+  return corDbReplay(corDbStoreOf(&tenant0), &rec) == CorDbReplayOk;
 }
 
 static bool storeIs(const char* expected)
