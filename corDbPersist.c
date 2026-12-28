@@ -2879,9 +2879,9 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   //
   // Zeros from a torn record to the end: the space allocated ahead of a segment's records
-  // (segAppend) - not damage, the end
+  // (segAppend) - not damage, the end. A snapshot (no expectP) is not allocated ahead: there they are damage
   //
-  bool zeros = (status == CorDbLogTorn) && (gap == false);
+  bool zeros = (status == CorDbLogTorn) && (gap == false) && (expectP != NULL);
 
   for (int i = off; zeros && (i < len); i++)
     zeros = (buf[i] == 0);
@@ -3078,7 +3078,10 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       pP->lastSnapBytes = (unsigned long long) st.st_size;
   }
 
-  uint64_t expect = 0;
+  //
+  // The first record after a snapshot follows the snapshot's last - an empty one (records 0) does not say which that was
+  //
+  uint64_t expect = (records > 0) ? pP->seq + 1 : 0;
   bool     gap    = false;
 
   for (int i = 0; (ok == true) && (i < logs); i++)
