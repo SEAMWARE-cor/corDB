@@ -481,8 +481,13 @@ int dirCount(const char* path, const char* prefix)
 //
 bool logHas(const char* what)
 {
-  char* buf = fileRead(logPath, NULL);
-  bool  has = (buf != NULL) && (strstr(buf, what) != NULL);
+  long long len = 0;
+  char*     buf = fileRead(logPath, &len);
+  bool      has = false;
+
+  // Not one string: a message may have a zero in it
+  for (long long ix = 0; (has == false) && (buf != NULL) && (ix < len); ix += (long long) strlen(&buf[ix]) + 1)
+    has = (strstr(&buf[ix], what) != NULL);
 
   if (buf != NULL) free(buf);
 
