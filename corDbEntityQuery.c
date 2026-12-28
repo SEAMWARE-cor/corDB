@@ -492,6 +492,9 @@ static int entityQuery(Tenant* tenantP, DbQueryFilter* filterP, CorNode** arrayP
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   return entityQueryOver(corDbStoreOf(tenantP), tenantP, corDbEntities(tenantP), filterP, arrayPP, createdAtVP, distVP);
 }
 

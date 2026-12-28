@@ -94,6 +94,9 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   {
     COR_DB_WRITE(tenantP);
 
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
+
     CorNode*    entities  = corDbEntities(tenantP);
     CorDbStore* idxStoreP = corDbStoreOf(tenantP);
     bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);

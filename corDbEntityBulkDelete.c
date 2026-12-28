@@ -67,6 +67,13 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   {
     COR_DB_WRITE(tenantP);
 
+    if (corDbLockedStore == NULL)                        // no store: no log for it, or no memory
+    {
+      free(goneV);
+      if (histV != NULL) free(histV);
+      return DB_ERR;
+    }
+
     CorDbStore* storeP   = corDbStoreOf(tenantP);
     CorNode*    entities = corDbEntities(tenantP);
     bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);

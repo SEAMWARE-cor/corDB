@@ -60,6 +60,9 @@ static int entityCopy(Tenant* tenantP, const char* entityId, const char* attrNam
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* storeEntityP = entityFind(tenantP, entityId);
 
   if (storeEntityP == NULL)
@@ -118,6 +121,9 @@ int corDbEntityAttrRetrieve(Tenant* tenantP, const char* entityId, const char* a
 int corDbEntityTypes(Tenant* tenantP, const char* entityId, CorNode** typePP)
 {
   COR_DB_READ(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   CorNode* storeEntityP = entityFind(tenantP, entityId);
 

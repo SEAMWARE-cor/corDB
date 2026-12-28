@@ -120,6 +120,9 @@ int corDbEntityBulkRetrieve(Tenant* tenantP, CorNode* fragmentsArr, CorNode** ta
   {
     COR_DB_READ(tenantP);
 
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
+
     CorNode*    entities = corDbEntities(tenantP);
     CorDbStore* storeP   = corDbStoreOf(tenantP);
     bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);
@@ -241,6 +244,9 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
   bool anyOk = false;
   {
     COR_DB_WRITE(tenantP);
+
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
     CorDbStore* storeP = corDbStoreOf(tenantP);
     CorNode*    entities = corDbEntities(tenantP);

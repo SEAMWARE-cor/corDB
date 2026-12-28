@@ -356,6 +356,9 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* entities = corDbEntities(tenantP);
 
   //

@@ -136,6 +136,9 @@ int corDbTypeList(Tenant* tenantP, bool details, CorNode** arrayPP)
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* result = corTreeArray(corRest.kallocP, NULL);
   *arrayPP = result;
 

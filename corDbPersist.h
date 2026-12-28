@@ -164,7 +164,7 @@ extern void corDbPersistHistAppend(CorDbPersist* persistP, const char* body, int
 //
 // corDbPersistTenants - the tenants --dbDir has directories for, created and their stores loaded
 //
-extern void corDbPersistTenants(void);
+extern bool corDbPersistTenants(void);
 
 
 

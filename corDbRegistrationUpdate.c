@@ -39,6 +39,9 @@ int corDbRegistrationUpdate(Tenant* tenantP, const char* regId, CorNode* regP)
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* registrations = corDbRegistrations(tenantP);
 
   for (CorNode* rP = registrations->value.head; rP != NULL; rP = rP->next)

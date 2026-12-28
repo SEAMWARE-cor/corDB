@@ -61,6 +61,9 @@ int corDbSubscriptionStatsFlush(Tenant* tenantP, const char* subId, int deltaSen
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* subscriptions = corDbSubscriptions(tenantP);
   CorNode* subP          = NULL;
 
@@ -119,6 +122,9 @@ int corDbRegistrationStatsFlush(Tenant* tenantP, const char* regId, int deltaSen
     return DB_OK;
 
   COR_DB_WRITE(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   CorNode* registrations = corDbRegistrations(tenantP);
   CorNode* regP          = NULL;

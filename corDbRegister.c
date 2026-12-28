@@ -88,8 +88,7 @@ static bool corDbGeoMatchCb(CorNode* entityP, LdGeoRel* geoRel, const char* geom
 //
 static int corDbTenantSetup(Tenant* tenantP)
 {
-  corDbTenantStore(tenantP);
-  return 0;
+  return (corDbTenantStore(tenantP) != NULL) ? DB_OK : DB_ERR;   // DB_ERR: the broker makes no such tenant
 }
 
 

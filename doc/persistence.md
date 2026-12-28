@@ -263,12 +263,13 @@ up to 1.5 s at ~130 000 creates a second. Written in pieces, with the disk left 
 at most, in a store that grows to three million entities in 18 s (2026-12-28,
 [coraine's doc/performance.md](https://github.com/SEAMWARE/coraine/blob/main/doc/performance.md#writers-during-a-snapshot)).
 
-**A log segment rolls at 1 GiB** on its own, without a snapshot: no file reaches the 2 GiB the reader's
-offsets allow, whatever the snapshots do. Recovery replays every segment from the snapshot's on.
+**A log segment rolls at 1 GiB** on its own, without a snapshot. A snapshot is one file, as large as the store:
+only a single record is limited to 2 GiB. Recovery replays every segment from the snapshot's on.
 Older snapshots and logs are deleted once the new snapshot is durable (history, later, keeps them:
 § 7). Sizes, measured: 100 000 entities of four attributes are 38 MB, as a log or as a snapshot.
 
-**Recovery**, at start, per tenant directory:
+**Recovery**, at start, per tenant directory. What is in `--dbDir` and is not one - `lost+found` at the root
+of a file system, a file - is left alone, with a warning:
 
 1. the newest `snap-N.cor` (a `.tmp` is an interrupted snapshot: deleted). A snapshot that does not
    decode in full stops the broker: the files before it are gone
@@ -282,9 +283,13 @@ Older snapshots and logs are deleted once the new snapshot is durable (history, 
      machine wrote out of order before it died, past the last sync. The log ends before it - replaying
      past a gap would build a store no write made. The rest of that segment is cut; a segment that
      starts after the gap, and every one after it, is renamed `<segment>.torn` - kept, not replayed.
+     The first record after a snapshot has to follow the snapshot's last one, too.
      A write that cannot be logged (a full disk) uses no sequence number, so the log has no gap of
      its own
-3. the indexes (`corDbIndex`) are rebuilt from the tree, as at any load
+3. a tenant's log that cannot be opened (no space, no permission): the broker does not start. While it
+   runs, a tenant whose directory or log cannot be made is not made either - its requests are answered
+   with an error, not taken by a store that would keep them in memory only
+4. the indexes (`corDbIndex`) are rebuilt from the tree, as at any load
 
 Measured target: recovery at memory-bandwidth speed - decoding cor binary, no JSON parse.
 

@@ -36,6 +36,9 @@ int corDbSubscriptionUpdate(Tenant* tenantP, const char* subId, CorNode* fragmen
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* subscriptions = corDbSubscriptions(tenantP);
 
   //

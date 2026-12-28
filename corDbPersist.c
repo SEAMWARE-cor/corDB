@@ -561,7 +561,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
     size_t             fsize = zstd.frameSize(&buf[off], (size_t) (len - off));
     unsigned long long csize = zstd.isError(fsize) ? (0ULL - 2) : zstd.contentSize(&buf[off], fsize);
 
-    if (csize >= (0ULL - 2))
+    if (csize > 0x7FFFFFFF)                            // unknown, an error - or more than a buffer a frame is made of can hold
     {
       COR_E("corDB: '%s': a damaged zstd frame at byte %lld", path, off);
       return NULL;
@@ -569,12 +569,6 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 
     total += (long long) csize;
     off   += (long long) fsize;
-  }
-
-  if (total > 0x7FFFFFFF)
-  {
-    COR_E("corDB: '%s' holds %lld bytes - more than one file can be", path, total);
-    return NULL;
   }
 
   char* out = (char*) malloc((total > 0) ? (size_t) total : 1);
@@ -628,7 +622,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 // While open, the file is longer than its records and the rest is zeros; recovery reads a header of
 // zeros as the end (loadFile). A finished segment is cut to its length.
 //
-#define SEG_ROLL      (1024ULL * 1024 * 1024)          // the reader's offsets are ints: no file may reach 2 GiB
+#define SEG_ROLL      (1024ULL * 1024 * 1024)
 #define SEG_HEADROOM  (256ULL * 1024 * 1024)           // address space past the roll, for the record that crosses it
 #define SEG_STEP      (4ULL * 1024 * 1024)
 #define SEG_RESERVE      (8ULL * 1024 * 1024)        // allocated ahead of the records by the flusher (segTopUp): at least,
@@ -662,8 +656,9 @@ static bool segOpen(CorDbPersist* pP, const char* kind, unsigned int n, CorDbSeg
     return false;
   }
 
-  seg.len    = (unsigned long long) st.st_size;
-  seg.alloc  = seg.len;
+  seg.len      = (unsigned long long) st.st_size;
+  seg.toppedAt = seg.len;                              // the write rate is measured from here (segTopUp)
+  seg.alloc    = seg.len;
   seg.mapLen = SEG_ROLL + SEG_HEADROOM;
 
   if (seg.len + need + SEG_STEP > seg.mapLen)
@@ -2704,17 +2699,21 @@ bool corDbPersistInit(void)
   pthread_cond_init(&kickCond, &attr);
   pthread_condattr_destroy(&attr);
 
-  if (pthread_create(&flusherTid, NULL, flusher, NULL) != 0)
+  int e = pthread_create(&flusherTid, NULL, flusher, NULL);
+
+  if (e != 0)
   {
-    COR_E("corDB: no flusher thread: %s", strerror(errno));
+    COR_E("corDB: no flusher thread: %s", strerror(e));
     return false;
   }
 
   pthread_setname_np(flusherTid, "corDbFlusher");     // not one of the broker's own threads, to whoever looks (top, gdb, /proc)
 
-  if (pthread_create(&snapTid, NULL, snapshotter, NULL) != 0)
+  e = pthread_create(&snapTid, NULL, snapshotter, NULL);
+
+  if (e != 0)
   {
-    COR_E("corDB: no snapshot thread: %s", strerror(errno));
+    COR_E("corDB: no snapshot thread: %s", strerror(e));
     return false;
   }
 
@@ -2824,6 +2823,22 @@ static void setAside(const char* path)
 
 // -----------------------------------------------------------------------------
 //
+// recordNext - the record at *offP of a file, which may be longer than an int says: a snapshot is as big as its store
+//
+static CorDbLogStatus recordNext(const char* buf, long long len, long long* offP, CorAlloc* kaP, CorDbLogRecord* recP)
+{
+  long long      left   = len - *offP;
+  int            off    = 0;
+  CorDbLogStatus status = corDbLogNext(&buf[*offP], (left > 0x7FFFFFFF) ? 0x7FFFFFFF : (int) left, &off, kaP, recP);
+
+  *offP += off;
+  return status;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // loadFile - one snapshot or log segment replayed into the store (§ 6); false if it cannot be trusted
 //
 // Record by record until the end or the first record that is short or fails its CRC - what a death
@@ -2878,16 +2893,9 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
     return LoadFail;
   }
 
-  if (st.st_size > 0x7FFFFFFF)                         // the reader's offsets are ints
-  {
-    COR_E("corDB: '%s' is %lld bytes - more than one file can be", path, (long long) st.st_size);
-    close(fd);
-    return LoadFail;
-  }
-
-  int   len = (int) st.st_size;
-  char* buf = (char*) malloc(len);
-  int   got = 0;
+  long long len = (long long) st.st_size;
+  char*     buf = (char*) malloc(len);
+  long long got = 0;
 
   while ((buf != NULL) && (got < len))
   {
@@ -2897,7 +2905,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       continue;
     if (n <= 0)
       break;
-    got += (int) n;
+    got += n;
   }
 
   close(fd);
@@ -2925,13 +2933,13 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       return LoadFail;
 
     buf = ubuf;
-    len = (int) ulen;
+    len = ulen;
   }
 
   enum { ARENA_INIT = 64 * 1024 };
   char*          arenaBuf = (char*) malloc(ARENA_INIT);
   CorAlloc       arena;
-  int            off      = 0;
+  long long      off      = 0;
   int            failed   = 0;
   CorDbLogStatus status   = CorDbLogEnd;
   CorDbLogRecord rec;
@@ -2944,8 +2952,8 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   corAllocBufferInit(&arena, arenaBuf, ARENA_INIT, 1024 * 1024, NULL, "corDB replay");
 
-  int  recOff = 0;
-  bool gap    = false;
+  long long recOff = 0;
+  bool      gap    = false;
 
   //
   // The sequence: a log segment's records follow each other, +1 each (the first one of a replay
@@ -2955,7 +2963,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   //
   bool restart = false;
 
-  while ((recOff = off, status = corDbLogNext(buf, len, &off, &arena, &rec)) == CorDbLogOk)
+  while ((recOff = off, status = recordNext(buf, len, &off, &arena, &rec)) == CorDbLogOk)
   {
     if (history && (expectP != NULL) && (*expectP != 0) && (recOff == 0) && (rec.seq == 1))
     {
@@ -2998,7 +3006,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   //
   bool zeros = (status == CorDbLogTorn) && (gap == false) && (expectP != NULL);
 
-  for (int i = off; zeros && (i < len); i++)
+  for (long long i = off; zeros && (i < len); i++)
     zeros = (buf[i] == 0);
 
   corAllocBufferReset(&arena, false);
@@ -3013,7 +3021,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (compressed && ((gap && (off != 0)) || ((status == CorDbLogTorn) && (gap == false))))
   {
-    COR_E("corDB: '%s' (compressed, so whole when it was written) does not decode to its end - byte %d of %d", path, off, len);
+    COR_E("corDB: '%s' (compressed, so whole when it was written) does not decode to its end - byte %lld of %lld", path, off, len);
     return LoadFail;
   }
 
@@ -3025,7 +3033,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (gap)
   {
-    COR_W("corDB: '%s': record %llu at byte %d, after %llu - a gap; the log ends before it, and the %d bytes from there are cut",
+    COR_W("corDB: '%s': record %llu at byte %lld, after %llu - a gap; the log ends before it, and the %lld bytes from there are cut",
           path, (unsigned long long) rec.seq, off, (unsigned long long) (*expectP - 1), len - off);
     if (truncate(path, off) != 0)
     {
@@ -3050,11 +3058,11 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (tornIsTail == false)
   {
-    COR_E("corDB: '%s': a damaged record at byte %d of %d", path, off, len);
+    COR_E("corDB: '%s': a damaged record at byte %lld of %lld", path, off, len);
     return LoadFail;
   }
 
-  COR_W("corDB: '%s': a torn record at byte %d of %d - the %d bytes after the last good record are cut", path, off, len, len - off);
+  COR_W("corDB: '%s': a torn record at byte %lld of %lld - the %lld bytes after the last good record are cut", path, off, len, len - off);
 
   if (truncate(path, off) != 0)
   {
@@ -3325,7 +3333,7 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
 #endif
   if (snprintf(pP->dir, sizeof(pP->dir), "%s/%s", corDbDir, dir) >= (int) sizeof(pP->dir))
   {
-    COR_E("corDB: --dbDir '%s' too long - the tenant '%s' is NOT persistent", corDbDir, tenantP->name);
+    COR_E("corDB: --dbDir '%s' too long for the tenant '%s'", corDbDir, tenantP->name);
     free(pP);
     return NULL;
   }
@@ -3335,7 +3343,7 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
   //
   if (((mkdir(pP->dir, 0700) != 0) && (errno != EEXIST)) || (syncDir(corDbDir) == false))
   {
-    COR_E("corDB: tenant directory '%s': %s - the tenant is NOT persistent", pP->dir, strerror(errno));
+    COR_E("corDB: tenant directory '%s': %s - the tenant cannot be opened", pP->dir, strerror(errno));
     free(pP);
     return NULL;
   }
@@ -3365,7 +3373,7 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
 
   if (segOpen(pP, "log", pP->log.n, &pP->log, 0) == false)
   {
-    COR_E("corDB: tenant '%s' is NOT persistent", tenantP->name);
+    COR_E("corDB: tenant '%s' cannot be opened - no log to keep its writes in", tenantP->name);
     free(pP);
     return NULL;
   }
@@ -3374,8 +3382,10 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
   pP->hist.fd  = -1;
   if ((storeP->historyP != NULL) && (segOpen(pP, "hist", pP->hist.n, &pP->hist, 0) == false))
   {
-    COR_E("corDB: tenant '%s': its history is NOT persistent", tenantP->name);
-    pP->hist.fd = -1;
+    COR_E("corDB: tenant '%s' cannot be opened - no log to keep its history in", tenantP->name);
+    segFinish(&pP->log, false);
+    free(pP);
+    return NULL;
   }
 
   pthread_mutex_init(&pP->mutex, NULL);
@@ -3936,18 +3946,20 @@ static bool unescape(const char* dir, char* out, int outSize)
 // At start, before the broker loads its subscription and registration caches - which walk the
 // tenants it knows. The default tenant's store is built by corDbInit itself.
 //
-void corDbPersistTenants(void)
+bool corDbPersistTenants(void)
 {
   if (flusherUp == false)
-    return;
+    return true;
 
   DIR* dirP = opendir(corDbDir);
 
   if (dirP == NULL)
   {
     COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
-    return;
+    return false;
   }
+
+  bool ok = true;
 
   struct dirent* entryP;
 
@@ -3969,6 +3981,26 @@ void corDbPersistTenants(void)
     if (unescape(escaped, name, sizeof(name)) == false)
     {
       COR_W("corDB: '%s/%s' is not a tenant directory - left alone", corDbDir, entryP->d_name);
+      continue;
+    }
+
+    //
+    // A directory, and by the name this tenant's has: 'lost+found', at the root of a file system of its own, is not
+    //
+    char        own[512];
+    char        ownPath[1024];
+    struct stat ownStat;
+
+#if CORDB_RESERVED_TENANTS
+    tenantDir(name, reserved, own, sizeof(own));
+#else
+    tenantDir(name, false, own, sizeof(own));
+#endif
+    snprintf(ownPath, sizeof(ownPath), "%s/%s", corDbDir, entryP->d_name);
+
+    if ((strcmp(own, entryP->d_name) != 0) || (stat(ownPath, &ownStat) != 0) || (S_ISDIR(ownStat.st_mode) == 0))
+    {
+      COR_W("corDB: '%s' is not a tenant directory - left alone", ownPath);
       continue;
     }
 
@@ -4014,16 +4046,16 @@ void corDbPersistTenants(void)
 
     Tenant* tP = tenantGetOrCreate(name);
 
-    if (tP == NULL)
+    if ((tP == NULL) || (corDbStoreOf(tP) == NULL))    // built - and so loaded - now, not on the first request
     {
-      COR_E("corDB: '%s/%s': the tenant '%s' could not be created", corDbDir, entryP->d_name, name);
-      continue;
+      COR_E("corDB: '%s/%s': the tenant '%s' could not be opened - the broker does not start without it", corDbDir, entryP->d_name, name);
+      ok = false;
+      break;
     }
-
-    corDbStoreOf(tP);                                  // built - and so loaded - now, not on the first request
   }
 
   closedir(dirP);
+  return ok;
 }
 
 

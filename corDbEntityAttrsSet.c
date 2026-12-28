@@ -45,6 +45,9 @@ int corDbEntityAttrsSet(Tenant* tenantP, const char* entityId,
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* entities = corDbEntities(tenantP);
   if (entities == NULL)
     return DB_NOT_FOUND;

@@ -18,6 +18,7 @@
 #include "corTree/corTreeLookup.h"                   // corTreeLookup
 #include "corHash/corHash.h"                         // corHashRelease
 
+#include "corLog/corLog.h"                           // COR_E
 #include "corRest/corRestProblem.h"                 // corRestProblemLate, COR_REST_ERROR_INTERNAL
 #include "corRest/corRestOutHeader.h"               // corRestOutHeaderAdd
 
@@ -92,6 +93,25 @@ CorDbStore* corDbStoreOf(Tenant* tenantP)
   CorNode* registrations = corTreeArray(NULL, "registrations");
   CorNode* docs          = corTreeObject(NULL, "docs");    // the document store: one array per collection
 
+  storeP->historyP = corDbHistoryOn ? (struct CorDbHistory*) calloc(1, sizeof(CorDbHistory)) : NULL;
+
+  if ((store == NULL) || (entities == NULL) || (subscriptions == NULL) || (registrations == NULL) || (docs == NULL) ||
+      (corDbHistoryOn && (storeP->historyP == NULL)))
+  {
+    COR_E("corDB: out of memory for the store of the tenant '%s'", tenantP->name);
+
+    if (store            != NULL)  corTreeFree(store);
+    if (entities         != NULL)  corTreeFree(entities);
+    if (subscriptions    != NULL)  corTreeFree(subscriptions);
+    if (registrations    != NULL)  corTreeFree(registrations);
+    if (docs             != NULL)  corTreeFree(docs);
+    if (storeP->historyP != NULL)  free(storeP->historyP);
+    free(storeP);
+
+    pthread_mutex_unlock(&createMutex);
+    return NULL;
+  }
+
   corTreeChildAdd(store, entities);
   corTreeChildAdd(store, subscriptions);
   corTreeChildAdd(store, registrations);
@@ -107,7 +127,6 @@ CorDbStore* corDbStoreOf(Tenant* tenantP)
   storeP->idxOldMoved = 0;
   storeP->snapCursor = NULL;
   storeP->writersWaiting = 0;
-  storeP->historyP   = corDbHistoryOn ? (struct CorDbHistory*) calloc(1, sizeof(CorDbHistory)) : NULL;
   storeP->histQHead  = NULL;
   storeP->histQTail  = NULL;
   storeP->retiredOwnerP   = NULL;
@@ -132,7 +151,18 @@ CorDbStore* corDbStoreOf(Tenant* tenantP)
     pthread_rwlock_init(&storeP->lock, &lockAttr);
     pthread_rwlockattr_destroy(&lockAttr);
   }
-  storeP->persistP = corDbPersistOpen(tenantP, storeP);   // the log replayed into it - NULL without --dbDir
+  storeP->persistP = corDbPersistOpen(tenantP, storeP);   // the log replayed into it
+
+  //
+  // No log to keep its writes in (said why): no store - in memory alone it would take writes, and answer that they are kept.
+  // The next request for the tenant tries again
+  //
+  if ((storeP->persistP == NULL) && corDbPersistOn())
+  {
+    corDbStoreFree(storeP);
+    pthread_mutex_unlock(&createMutex);
+    return NULL;
+  }
 
   //
   // Published complete, under the mutex. Two requests arriving together for a tenant with no store
@@ -357,12 +387,20 @@ void corDbStoreUnlock(CorDbStore** storePP)
 //
 bool corDbStoreWriteRefused(Tenant* tenantP)
 {
+  CorDbStore* storeP = corDbStoreOf(tenantP);
+
+  if (storeP == NULL)
+  {
+    corRestProblemLate(503, "https://coraine.readthedocs.io/errors/PersistenceUnavailable", "Persistence Unavailable",
+                       "the tenant's store cannot be opened (corDB --dbDir) - the broker's log says why");
+    corRestOutHeaderAdd("Retry-After", "5");
+    return true;
+  }
+
   if (corDbPersistPaused(NULL, 0, NULL) == false)
     return false;
 
-  CorDbStore* storeP = corDbStoreOf(tenantP);
-
-  if ((storeP == NULL) || (storeP->persistP == NULL))  // no log (a Snapshot's store): nothing to lose
+  if (storeP->persistP == NULL)                        // no log: nothing to lose
     return false;
 
   char     why[200];
@@ -407,7 +445,7 @@ CorNode* corDbEntities(Tenant* tenantP)
 {
   CorNode* store = corDbTenantStore(tenantP);
 
-  return corTreeLookup(store, "entities");
+  return (store != NULL) ? corTreeLookup(store, "entities") : NULL;
 }
 
 
@@ -420,7 +458,7 @@ CorNode* corDbSubscriptions(Tenant* tenantP)
 {
   CorNode* store = corDbTenantStore(tenantP);
 
-  return corTreeLookup(store, "subscriptions");
+  return (store != NULL) ? corTreeLookup(store, "subscriptions") : NULL;
 }
 
 
@@ -457,5 +495,5 @@ CorNode* corDbRegistrations(Tenant* tenantP)
 {
   CorNode* store = corDbTenantStore(tenantP);
 
-  return corTreeLookup(store, "registrations");
+  return (store != NULL) ? corTreeLookup(store, "registrations") : NULL;
 }
