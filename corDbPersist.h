@@ -81,6 +81,7 @@ typedef struct CorDbPersist
   bool                  snapshotDue;
   bool                  snapshotting;                  // one is being taken: the flusher arms no other
   char                  dir[512];                      // the tenant's directory
+  bool                  dirDirty;                      // files made in it, whose names no sync of it has put on the disk yet (under 'mutex')
   char                  tenant[64];                    // the tenant's name, for the log lines
   struct CorDbStore*    storeP;                        // the store the snapshots are taken of
 
