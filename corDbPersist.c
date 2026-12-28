@@ -2745,12 +2745,12 @@ bool corDbPersistInit(void)
 //
 // histReplay - one history record into the tenant's history (corDbHistory.h)
 //
-static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
+static CorDbReplayed histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
 {
   if ((recP->op != CorDbLogHistInstance) || (recP->bodyP == NULL))
   {
     COR_E("corDB: history record %llu: op %d is not a history record", (unsigned long long) recP->seq, recP->op);
-    return false;
+    return CorDbReplayNot;
   }
 
   CorNode* idP    = corTreeLookup(recP->bodyP, "id");
@@ -2764,7 +2764,11 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
   // A temporal-API write (corDbTroeWrite.c): applied by the same code that applied it live
   //
   if (corTreeLookup(recP->bodyP, "histOp") != NULL)
-    return corDbHistoryOpApply(storeP->historyP, recP->bodyP, kaP) != -1;
+  {
+    int r = corDbHistoryOpApply(storeP->historyP, recP->bodyP, kaP);
+
+    return (r == -3) ? CorDbReplayNoMemory : ((r == -1) ? CorDbReplayNot : CorDbReplayOk);
+  }
 
   CorNode* opP = corTreeLookup(recP->bodyP, "entityOp");
 
@@ -2775,29 +2779,31 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
     //
     CorNode*         atP = corTreeLookup(recP->bodyP, "at");
     CorDbHistEntity* eP  = corDbHistoryEntity(storeP->historyP, idP->value.s, ((typeP != NULL) && (typeP->type == CorString)) ? typeP->value.s : NULL, true);
-    CorBinBuffer     scratch;
 
     if (eP == NULL)
-      return false;
+      return CorDbReplayNoMemory;
 
     if ((typeP != NULL) && (typeP->type == CorString) && (strcmp(opP->value.s, "deleted") != 0))
-      corDbHistoryEntityTypes(storeP->historyP, eP, typeP->value.s, true);   // created / replaced: exactly these
+    {
+      if (corDbHistoryEntityTypes(storeP->historyP, eP, typeP->value.s, true) == false)   // created / replaced: exactly these
+        return CorDbReplayNoMemory;
+    }
 
-    bool ok = corDbHistoryEntityEvent(eP, opP->value.s, ((atP != NULL) && (atP->type == CorInt)) ? (uint64_t) atP->value.i : 0, kaP, &scratch);
-    free(scratch.buf);                                 // replayed: it is on the disk already
-    return ok;
+    uint64_t atNs = ((atP != NULL) && (atP->type == CorInt)) ? (uint64_t) atP->value.i : 0;
+
+    return (corDbHistoryEntityEventApply(eP, opP->value.s, atNs) == true) ? CorDbReplayOk : CorDbReplayNoMemory;
   }
 
   if ((idP == NULL) || (idP->type != CorString) || (attrP == NULL) || (attrP->type != CorString) || (instP == NULL))
   {
     COR_E("corDB: history record %llu is incomplete", (unsigned long long) recP->seq);
-    return false;
+    return CorDbReplayNot;
   }
 
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, idP->value.s, ((typeP != NULL) && (typeP->type == CorString)) ? typeP->value.s : NULL, true);
 
   if (eP == NULL)
-    return false;
+    return CorDbReplayNoMemory;
 
   uint64_t deletedAtNs = ((delP != NULL) && (delP->type == CorInt)) ? (uint64_t) delP->value.i : 0;
 
@@ -2813,8 +2819,10 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
     corTreeChildAdd(instP, instanceIdP);
   }
 
-  return corDbHistoryInstanceAdd(storeP->historyP, eP, attrP->value.s, ((dsP != NULL) && (dsP->type == CorString)) ? dsP->value.s : NULL,
-                                 instP, deletedAtNs, kaP) != NULL;
+  CorDbInstance* iP = corDbHistoryInstanceAdd(storeP->historyP, eP, attrP->value.s, ((dsP != NULL) && (dsP->type == CorString)) ? dsP->value.s : NULL,
+                                              instP, deletedAtNs, kaP);
+
+  return (iP != NULL) ? CorDbReplayOk : CorDbReplayNoMemory;
 }
 
 
@@ -2977,7 +2985,8 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   // gap - pages the machine wrote out of order before it died, past the last sync - and the log ends
   // before it: replaying past a gap would build a store no write ever made.
   //
-  bool restart = false;
+  bool restart  = false;
+  bool noMemory = false;
 
   while ((recOff = off, status = recordNext(buf, len, &off, &arena, &rec)) == CorDbLogOk)
   {
@@ -2999,18 +3008,21 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       *expectP = rec.seq + 1;
     }
 
+    CorDbReplayed r = (history == true) ? histReplay(storeP, &rec, &arena) : corDbReplay(storeP, &rec);
+
+    if (r == CorDbReplayNoMemory)
+    {
+      noMemory = true;
+      break;
+    }
+
+    if (r == CorDbReplayNot)
+      ++failed;                                        // said why; the next records still apply
+
     if (history == true)
-    {
-      if (histReplay(storeP, &rec, &arena) == false)
-        ++failed;
       pP->histSeq = rec.seq;
-    }
     else
-    {
-      if (corDbReplay(storeP, &rec) == false)
-        ++failed;                                      // said why; the next records still apply
       pP->seq = rec.seq;
-    }
 
     if ((++*recordsP % 1000) == 0)
       corAllocBufferReset(&arena, true);
@@ -3031,6 +3043,16 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (restart)
     return LoadRestart;
+
+  //
+  // Not the end of the log, and nothing is cut: the next start, with the memory it takes, reads all of it
+  //
+  if (noMemory || (status == CorDbLogUnread))
+  {
+    COR_E("corDB: '%s': record %llu at byte %lld could not be %s%s - the broker does not start with a part of a store", path, (unsigned long long) rec.seq, recOff,
+          noMemory ? "applied" : "decoded", noMemory ? ": out of memory" : "");
+    return LoadFail;
+  }
 
   if (failed != 0)
     COR_W("corDB: '%s': %d records did not apply - see above", path, failed);
@@ -3133,7 +3155,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
   int            histSize = 0;
   struct dirent* entryP;
 
-  while ((entryP = readdir(dirP)) != NULL)
+  while ((errno = 0, entryP = readdir(dirP)) != NULL)
   {
     unsigned int k;
 
@@ -3165,10 +3187,9 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       {
         histSize = (histSize == 0) ? 16 : histSize * 2;
         histV    = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
-        if (histV == NULL)
+        if (histV == NULL)                             // the broker does not start (corDbPersistOpen): nothing to give back
         {
-          closedir(dirP);
-          free(logV);
+          COR_E("corDB: '%s': out of memory", pP->dir);
           return false;
         }
       }
@@ -3183,7 +3204,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
         logV    = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
         if (logV == NULL)
         {
-          closedir(dirP);
+          COR_E("corDB: '%s': out of memory", pP->dir);
           return false;
         }
       }
@@ -3192,7 +3213,18 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
     }
   }
 
+  int e = errno;
+
   closedir(dirP);
+
+  if (e != 0)                                        // a file may not have been seen: a part of a store is not a store
+  {
+    COR_E("corDB: reading the directory '%s': %s", pP->dir, strerror(e));
+    free(logV);
+    free(histV);
+    return false;
+  }
+
   if (logs > 1)                                      // qsort(NULL, 0) is undefined: a store with no log yet
     qsort(logV, logs, sizeof(unsigned int), uintCompare);
 
@@ -4010,7 +4042,7 @@ bool corDbPersistTenants(void)
 
   struct dirent* entryP;
 
-  while ((entryP = readdir(dirP)) != NULL)
+  while ((errno = 0, entryP = readdir(dirP)) != NULL)
   {
     if ((entryP->d_name[0] == '.') || (strcmp(entryP->d_name, "_") == 0) || (strncmp(entryP->d_name, "_storageFormat", 14) == 0))
       continue;                                        // not a tenant: the default tenant's, the storage format (and its .tmp)
@@ -4045,7 +4077,16 @@ bool corDbPersistTenants(void)
 #endif
     snprintf(ownPath, sizeof(ownPath), "%s/%s", corDbDir, entryP->d_name);
 
-    if ((strcmp(own, entryP->d_name) != 0) || (stat(ownPath, &ownStat) != 0) || (S_ISDIR(ownStat.st_mode) == 0))
+    bool isOwn = (strcmp(own, entryP->d_name) == 0) && (stat(ownPath, &ownStat) == 0);
+
+    if ((isOwn == false) && (strcmp(own, entryP->d_name) == 0) && (errno != ENOENT))
+    {
+      COR_E("corDB: '%s': %s - the broker does not start without it", ownPath, strerror(errno));
+      ok = false;
+      break;
+    }
+
+    if ((isOwn == false) || (S_ISDIR(ownStat.st_mode) == 0))
     {
       COR_W("corDB: '%s' is not a tenant directory - left alone", ownPath);
       continue;
@@ -4099,6 +4140,12 @@ bool corDbPersistTenants(void)
       ok = false;
       break;
     }
+  }
+
+  if ((entryP == NULL) && (errno != 0))              // a tenant may not have been seen
+  {
+    COR_E("corDB: reading --dbDir '%s': %s", corDbDir, strerror(errno));
+    ok = false;
   }
 
   closedir(dirP);

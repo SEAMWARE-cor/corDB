@@ -718,7 +718,7 @@ CorDbInstance* corDbHistoryInstanceAdd(CorDbHistory* hP, CorDbHistEntity* eP, co
 //
 // corDbHistoryEntityEvent -
 //
-void corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs)
+bool corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs)
 {
   //
   // The event kept in the entity's lifecycle, for "the entity at T". Out of memory: not kept - an
@@ -736,7 +736,9 @@ void corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uin
     }
   }
 
-  if (eP->lifeN < eP->lifeSize)
+  bool kept = (eP->lifeN < eP->lifeSize);
+
+  if (kept == true)
   {
     eP->lifeV[eP->lifeN].atNs = atNs;
     eP->lifeV[eP->lifeN].op   = (entityOp[0] == 'd') ? 'd' : ((entityOp[0] == 'r') ? 'r' : 'c');
@@ -751,6 +753,8 @@ void corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uin
     if ((eP->createdAtNs == 0) || (strcmp(entityOp, "created") == 0))
       eP->createdAtNs = atNs;
   }
+
+  return kept;
 }
 
 
@@ -1066,8 +1070,7 @@ int corDbHistoryOpApply(CorDbHistory* hP, CorNode* opP, CorAlloc* kaP)
     if ((typeP == NULL) || (typeP->type != CorString))
       return -1;
 
-    corDbHistoryEntityTypes(hP, eP, typeP->value.s, false);
-    return 0;
+    return (corDbHistoryEntityTypes(hP, eP, typeP->value.s, false) == true) ? 0 : -3;
   }
 
   CorDbHistAttr* aP = ((attrP != NULL) && (attrP->type == CorString)) ? corDbHistoryAttrLookup(eP, attrP->value.s) : NULL;
@@ -1102,10 +1105,13 @@ int corDbHistoryOpApply(CorDbHistory* hP, CorNode* opP, CorAlloc* kaP)
     CorNode*        instP = corTreeLookup(opP, "instance");
     CorDbHistRecord rec;
 
-    if ((instP == NULL) || (corDbHistoryRecordEncode(eP->id, eP->type, aP->name, aP->instanceV[ix].datasetId, instP, 0, kaP, &rec) == false))
+    if (instP == NULL)
       return -1;
 
-    return corDbHistoryInstanceReplaceAt(hP, aP, ix, &rec) ? 0 : -1;
+    if (corDbHistoryRecordEncode(eP->id, eP->type, aP->name, aP->instanceV[ix].datasetId, instP, 0, kaP, &rec) == false)
+      return -3;
+
+    return corDbHistoryInstanceReplaceAt(hP, aP, ix, &rec) ? 0 : -3;
   }
 
   return -1;

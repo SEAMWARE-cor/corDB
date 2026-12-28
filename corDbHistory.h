@@ -234,7 +234,7 @@ extern bool corDbHistoryEntityEvent(CorDbHistEntity* eP, const char* entityOp, u
 // ... in its two halves: the record encoded (no lock - before it), the index updated (under it)
 //
 extern bool corDbHistoryEntityEventEncode(const char* entityId, const char* entityType, const char* entityOp, uint64_t atNs, CorAlloc* kaP, CorBinBuffer* outP);
-extern void corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs);
+extern bool corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs);
 
 
 
@@ -268,7 +268,7 @@ extern bool           corDbHistoryInstanceReplaceAt(CorDbHistory* hP, CorDbHistA
 
 //
 // corDbHistoryOpApply - a temporal-API write's record { id, histOp, ... } applied: live before logging
-// it, and at recovery. 0 done, -2 no such entity / attribute / instance, -1 malformed.
+// it, and at recovery. 0 done, -2 no such entity / attribute / instance, -1 malformed, -3 out of memory.
 //
 extern int            corDbHistoryOpApply(CorDbHistory* hP, CorNode* opP, CorAlloc* kaP);
 

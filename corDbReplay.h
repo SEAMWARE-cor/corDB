@@ -9,8 +9,6 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
-#include <stdbool.h>                                   // bool
-
 #include "corDB/corDbLog.h"                            // CorDbLogRecord
 #include "corDB/corDbStore.h"                          // CorDbStore
 
@@ -26,6 +24,13 @@
 //
 // The store is not published yet: no lock.
 //
-extern bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP);
+typedef enum CorDbReplayed
+{
+  CorDbReplayOk,
+  CorDbReplayNot,                                      // the record does not apply (said why) - the next ones still do
+  CorDbReplayNoMemory                                  // what it holds is not in the store: not a store to go on with
+} CorDbReplayed;
+
+extern CorDbReplayed corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP);
 
 #endif  // CORDB_CORDBREPLAY_H_

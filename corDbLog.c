@@ -199,7 +199,7 @@ CorDbLogStatus corDbLogNext(const char* buf, int len, int* offsetP, CorAlloc* ka
 
     recP->bodyP = corTreeBinDecode(&h[COR_DB_LOG_HEADER_LEN], (int) bodyLen, &ldBinCodec, NULL, kaP, &error);
     if (recP->bodyP == NULL)
-      return CorDbLogTorn;                           // a CRC-valid record that does not decode: a bug, not a torn write - stop all the same
+      return CorDbLogUnread;
   }
 
   *offsetP = off + COR_DB_LOG_HEADER_LEN + (int) bodyLen;
