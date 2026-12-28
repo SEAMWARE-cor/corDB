@@ -220,8 +220,8 @@ Through the broker: coraine's functional suite run with `-db corDB` (`corTest`),
 
 On disk, in `--dbDir` (default `/var/lib/coraine/db`), and it survives a restart: every write appends its
 effect to a log (per tenant, memory-mapped: the record is in the kernel's page cache before the
-response), synced every 100 ms, with a snapshot as the log grows - taken in slices, so a writer waits
-for it a few milliseconds at most. A clean stop loses nothing, and neither does `kill -9`, a crash or
+response), synced every 100 ms, with a snapshot as the log grows - taken in slices of 0.1 ms and written a
+piece at a time, the disk left to the log in between. A clean stop loses nothing, and neither does `kill -9`, a crash or
 an OOM kill; a machine that dies, at most the last 100 ms (`--dbSync request`: nothing acknowledged).
 100 000 entities are back in 0.2 s.
 The store in RAM only, a restart starting empty, is `--database ramDB`.
@@ -312,8 +312,9 @@ cache - before its response; this option decides when that is `fdatasync`ed.
 
 With any value, a log that cannot be written **pauses** the store: a segment that cannot be allocated
 ahead (a full disk, a file-size limit), a record that cannot be put in the log, a failed `fdatasync`.
-The flusher keeps 8 MiB of the log allocated ahead of its records, so a full disk is found before a write
-needs the room - unless more than 8 MiB is written between two of its runs. While paused, every write is
+The flusher keeps room for the log allocated ahead of its records - 8 MiB, and more as the write rate asks for
+(512 MiB and an eighth of the free space at most) - so a full disk is found before a write needs the room, unless
+more than that is written between two of its runs. While paused, every write is
 refused before it is parsed: 503 `PersistenceUnavailable`, `Retry-After: 5`, detail `writes are refused
 until the broker can write its log again (paused for <N> s): <why>` - a write that reaches the store as
 the pause begins is answered the same; reads are served
@@ -352,7 +353,8 @@ Allowed range: 1-60000`.
 
 How much log a tenant writes before it is snapshotted: once it has written this many MiB of log **and** at
 least as much log as its last snapshot was big, so that the snapshots of a growing store cost in proportion
-to what is written. A snapshot is written on a thread of its own, in slices under the read lock; the log
+to what is written. A snapshot is written on a thread of its own, in slices under the read lock, at 200 MB/s
+at most while the broker takes writes; the log
 before it is then deleted, and a start replays only the log after it. Every tenant is also snapshotted at a
 clean stop (SIGTERM, SIGINT). Smaller: faster starts, more snapshot work while running.
 

@@ -162,8 +162,8 @@ gets a warning and the store runs without the guard.
 ## 5. Writing: a copy into the page cache, group commit on a timer
 
 The open log segment is **mapped** (`mmap`, `MAP_SHARED`) over 1.25 GiB of address space, and the file
-is allocated ahead of its records 4 MiB at a time (`posix_fallocate`). A write copies its record into
-the mapping under the tenant's write lock (memcpy - no system call, but the allocation every 4 MiB).
+is allocated ahead of its records by the flusher (`posix_fallocate`, the reserve below). A write copies its
+record into the mapping under the tenant's write lock (memcpy - no system call, unless it outruns the reserve).
 The pages are the kernel's page cache: once the copy is done, the record outlives the process. One
 **flusher thread** per broker, every `--dbSyncInterval` ms (default 100): for each tenant,
 `fdatasync()` - the history log, then the log.
@@ -192,10 +192,12 @@ The pages are the kernel's page cache: once the copy is done, the record outlive
   `interval` they were answered before the sync - the broker's log only). That answer is raised as the
   write lock is released, after the operation has returned: `corDbStoreUnlock` raises it as corRest's
   late problem (`corRestProblemLate`), which replaces the operation's answer
-- **the reserve**: the flusher keeps 8 MiB of the open segment allocated ahead of its records
-  (`posix_fallocate`, off the write path; a segment that would pass its roll size with it rolls
-  early), so a full disk pauses the store before a write needs the room - unless more than 8 MiB is
-  written between two of its runs
+- **the reserve**: the flusher keeps room allocated ahead of the open segment's records (`posix_fallocate`, off the
+  write path and without the log's mutex; a segment that would pass its roll size with 8 MiB more rolls early),
+  so a full disk pauses the store before a write needs the room - unless a write outruns it. That write then
+  allocates under the tenant's write lock, which on a busy disk takes seconds: 5 and 10 s were seen. So the
+  reserve follows the write rate - four times what was written since the flusher's last run, 8 MiB at least,
+  512 MiB and an eighth of the free space at most - and goes down by an eighth a run when the writes do
 - **the repair**: the snapshotter thread writes a snapshot of each tenant whose log failed, from
   memory (§ 6), once a second, backing off to once every 16 s; the snapshot rolls the log and drops the
   files before it. When it has succeeded for every such tenant, the pause ends. The writes answered 503
@@ -236,20 +238,30 @@ to what is written), and at a clean shutdown:
 1. **the start**, under the tenant's write lock and syncing nothing: the log switched to `log-N.cor`
    (N = M + 1, opened and mapped), the sequence taken, a cursor set on the first entity. After the
    lock, `log-M.cor` is synced and cut to its records
-2. **the store**, in slices of 1000 entities, each under the **read lock** - readers run beside it,
+2. **the store**, in slices of 0.1 ms, each under the **read lock** - readers run beside it,
    writers between the slices (a writer that takes or swaps the cursor's entity moves it). Between two
    slices the snapshot waits until no writer waits for the write lock, for at most three times as long
    as its slice took: writers have three quarters of the lock or more while a snapshot lasts. Every
    entity, subscription and registration as a PUT record, so a snapshot replays with the same loop as
-   a log, into buffers of 64 MiB
-3. **the file**: `snap-N.tmp`, `fdatasync`, `rename` to `snap-N.cor`, `fsync` the directory; then the
-   files before N are deleted
+   a log
+3. **the file**, `snap-N.tmp`, as the slices go: each 4 MiB of records is written and synced (`fdatasync`), and
+   its buffer used again. Then the snapshot leaves the disk to the log for as long as that piece took, and
+   20 ms from piece to piece at least (200 MB/s). At a stop, and while writes are paused (a repair), nobody
+   writes: no pauses, pieces of 64 MiB
+4. **the end**: `rename` to `snap-N.cor`, `fsync` the directory; then the files before N are deleted
 
 The snapshot is not the store at one instant, and does not need to be: the records are effects (an
 entity put, an id deleted), and recovery replays `log-N` - every write since the start - on top of it.
 A write a slice saw replays to the same state, one it missed to its state, an entity deleted after a
 slice took it is deleted again; the creation order holds, because a slice walks the list in its order.
-The longest a writer waits on a snapshot: ~8 ms (measured).
+
+**What a writer waits** for a snapshot is the disk's doing more than the lock's. The log is on the same disk, and a
+write to it can need the file system: its page's first write changes the file's time, which waits for ext4's
+journal while a commit is being written - under the tenant's write lock, so every writer waits. A snapshot of
+1.4 GiB written at once and synced at its end kept an SSD busy for seconds, and the broker stood still for
+up to 1.5 s at ~130 000 creates a second. Written in pieces, with the disk left to the log in between: 0.16 s
+at most, in a store that grows to three million entities in 18 s (2026-12-28,
+[coraine's doc/performance.md](https://github.com/SEAMWARE/coraine/blob/main/doc/performance.md#writers-during-a-snapshot)).
 
 **A log segment rolls at 1 GiB** on its own, without a snapshot: no file reaches the 2 GiB the reader's
 offsets allow, whatever the snapshots do. Recovery replays every segment from the snapshot's on.
@@ -288,7 +300,7 @@ into being after. A segment is compressed into `<segment>.ztmp`, synced, and ren
 - **One name, two forms**: the first four bytes - zstd's magic, or a record's `'c'` - tell a compressed
   file from a plain one. A start reads either, with the option or without (libzstd loaded on demand;
   absent, the broker does not start on a store it cannot read).
-- **64 MiB frames**: a file is a sequence of zstd frames of at most 64 MiB of content - a segment is
+- **64 MiB frames** (a snapshot's: 4 MiB): a file is a sequence of zstd frames of at most 64 MiB of content - a segment is
   never one buffer, to compress or to read.
 - **Segments roll at 64 MiB** with the option (1 GiB without): a history, which no snapshot drops, is
   then mostly finished, compressed segments.
