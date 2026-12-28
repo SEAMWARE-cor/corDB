@@ -21,6 +21,7 @@
 #include <stdint.h>                                       // int64_t
 #include <string.h>                                       // strcmp
 
+#include "shared/geoMatch.h"                          // geoEntityValidateAttrs
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbEntityCopy, corDbEntityCopyFinish, corDbFullView
 #include "corDB/corDbIndex.h"                         // corDbIndexLookup, corDbIndexChanged
 #include <stdlib.h>                                       // calloc, free
@@ -216,6 +217,12 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
 
     const char* names[64];
     int         nn = corDbMergedNames(&reportsV[i], names, 64);
+
+    if (geoEntityValidateAttrs(mergedTargetsV[i], names, nn) == false)   // as a merge of one: not stored
+    {
+      resultsV[i] = DB_INVALID_GEOMETRY;
+      continue;
+    }
 
     chV[i].id = idP->value.s;
 

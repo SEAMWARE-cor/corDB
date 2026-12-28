@@ -18,6 +18,7 @@
 #include "corRest/CorRestState.h"                        // corRest
 
 #include "db/DbDriver.h"                               // DB_OK, DB_NOT_FOUND, DB_ERR, Tenant
+#include "shared/geoMatch.h"                          // geoEntityValidate
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexReplace
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -62,6 +63,8 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
   if (corDbHistoryOn)
     corDbHistoryPrepare(&hist, newEntityP, "replaced", corRest.kallocP);   // the request's: every time in place
 
+  bool valid = geoEntityValidate(newEntityP);        // as a create: geometry a 2dsphere index would refuse is not stored
+
   {
     COR_DB_WRITE(tenantP);
 
@@ -70,7 +73,7 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
 
     oldP = corDbIndexLookup(corDbLockedStore, entityId);
 
-    if (oldP != NULL)
+    if ((oldP != NULL) && (valid == true))
     {
       // Replace in place so the entity keeps its store (creation-order)
       // position — a GET without orderBy stays stable and matches mongoc,
@@ -85,10 +88,10 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
     }
   }
 
-  if (oldP == NULL)
+  if ((oldP == NULL) || (valid == false))
   {
     corTreeFree(cloneP);
-    return DB_NOT_FOUND;
+    return (oldP == NULL) ? DB_NOT_FOUND : DB_INVALID_GEOMETRY;
   }
 
   // Hand the caller a request-arena copy of the pre-replace entity (freed at

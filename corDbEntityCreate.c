@@ -60,6 +60,14 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
   if ((cloneP != NULL) && corDbHistoryOn)
     corDbHistoryPrepare(&hist, entityP, "created", corRest.kallocP);   // the request's: every time in place
 
+  //
+  // Reject geometry a 2dsphere index would refuse (degenerate / self-
+  // intersecting polygon). mongoc gets this from its geo index on insert;
+  // the in-memory store validates via the shared GEOS engine so the broker
+  // can map it to 400 BadRequestData instead of silently storing it.
+  //
+  bool valid = geoEntityValidate(entityP);
+
   {
     COR_DB_WRITE(tenantP);
 
@@ -70,13 +78,7 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
       rc = DB_ALREADY_EXISTS;
     else
     {
-      //
-      // Reject geometry a 2dsphere index would refuse (degenerate / self-
-      // intersecting polygon). mongoc gets this from its geo index on insert;
-      // the in-memory store validates via the shared GEOS engine so the broker
-      // can map it to 400 BadRequestData instead of silently storing it.
-      //
-      if (!geoEntityValidate(entityP))
+      if (valid == false)
         rc = DB_INVALID_GEOMETRY;
       else if (cloneP == NULL)
       {
