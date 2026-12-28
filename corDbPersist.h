@@ -200,7 +200,8 @@ extern void corDbPersistAppendAttrs(CorDbPersist* persistP, CorNode* entityP, co
 // is written and the body copied (corDbLogBodyEncode / corDbLogAppendEncoded). Encoded under the lock,
 // the record cost a batch create of twenty entities 61 % of its throughput. Index i is the i-th
 // corDbPersistPreAdd; a body that could not be encoded (or a NULL node) has length -1, and its
-// record is then encoded under the lock as before.
+// record is then encoded under the lock as before. With no memory for the list, 'full': that body and all after it are
+// left out, so that index i stays the i-th - never another entity's body.
 //
 typedef struct CorDbPre
 {
@@ -210,9 +211,10 @@ typedef struct CorDbPre
   int*          offV;
   int*          lenV;
   uint32_t*     crcV;
+  bool          full;
 } CorDbPre;
 
-#define COR_DB_PRE(name)  CorDbPre name __attribute__((cleanup(corDbPersistPreFree))) = { { NULL, 0, 0 }, 0, 0, NULL, NULL, NULL }
+#define COR_DB_PRE(name)  CorDbPre name __attribute__((cleanup(corDbPersistPreFree))) = { { NULL, 0, 0 }, 0, 0, NULL, NULL, NULL, false }
 
 //
 // corDbPersistPreAddAttrs - an ATTRS_PUT body (corDbPersistAppendAttrs) encoded before the lock; its index,

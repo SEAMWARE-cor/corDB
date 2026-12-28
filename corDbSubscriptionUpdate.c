@@ -8,11 +8,13 @@
 //
 #include <string.h>                                   // strcmp
 
+#include "corLog/corLog.h"                            // COR_E
 #include "corTree/CorNode.h"                          // CorNode
 #include "corTree/corTreeClone.h"                     // corTreeClone
 #include "corTree/corTreeBuilder.h"                   // corTreeChildAdd, corTreeChildRemove
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
 
+#include "corTree/corTreeChildReplace.h"              // corTreeChildReplace
 #include "corTree/corTreeFree.h"                      // corTreeFree
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, Tenant
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -61,39 +63,43 @@ int corDbSubscriptionUpdate(Tenant* tenantP, const char* subId, CorNode* fragmen
     return DB_NOT_FOUND;
 
   //
-  // Apply merge-patch: iterate the fragment and update the stored subscription
+  // Apply merge-patch to a copy, which then takes the stored subscription's place: out of memory halfway changes nothing
   //
-  CorNode* next;
+  CorNode* newP = corTreeClone(NULL, subP);
 
-  for (CorNode* fieldP = fragmentP->value.head; fieldP != NULL; fieldP = next)
+  for (CorNode* fieldP = fragmentP->value.head; (newP != NULL) && (fieldP != NULL); fieldP = fieldP->next)
   {
-    next = fieldP->next;
+    CorNode* existingP = corTreeLookup(newP, fieldP->name);
 
-    CorNode* existingP = corTreeLookup(subP, fieldP->name);
-
-    if (fieldP->type == CorNull)
+    if (existingP != NULL)
     {
-      // Remove the field if it exists
-      if (existingP != NULL)
-      {
-        corTreeChildRemove(subP, existingP);
-        corTreeFree(existingP);
-      }
+      corTreeChildRemove(newP, existingP);
+      corTreeFree(existingP);
+    }
+
+    if (fieldP->type == CorNull)                          // null: removed
+      continue;
+
+    CorNode* cloneP = corTreeClone(NULL, fieldP);
+
+    if (cloneP == NULL)
+    {
+      corTreeFree(newP);
+      newP = NULL;
     }
     else
-    {
-      // Replace or add
-      if (existingP != NULL)
-      {
-        corTreeChildRemove(subP, existingP);
-        corTreeFree(existingP);
-      }
-
-      CorNode* cloneP = corTreeClone(NULL, fieldP);
-      corTreeChildAdd(subP, cloneP);
-    }
+      corTreeChildAdd(newP, cloneP);
   }
 
-  corDbPersistAppend(corDbLockedStore->persistP, CorDbLogSubPut, subP);
+  if (newP == NULL)
+  {
+    COR_E("corDB: out of memory for subscription '%s'", subId);
+    return DB_ERR;
+  }
+
+  corTreeChildReplace(subscriptions, subP, newP);
+  corTreeFree(subP);
+  corDbPersistAppend(corDbLockedStore->persistP, CorDbLogSubPut, newP);
+
   return DB_OK;
 }

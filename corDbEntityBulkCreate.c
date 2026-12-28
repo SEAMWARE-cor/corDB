@@ -67,8 +67,14 @@ int corDbEntityBulkCreate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   CorNode** cloneV = (count > 0) ? (CorNode**) malloc(count * sizeof(CorNode*)) : NULL;
   CorNode** origV  = (count > 0) ? (CorNode**) corAlloc(&corRest.kalloc, count * sizeof(CorNode*)) : NULL;
 
-  if ((count > 0) && (cloneV == NULL))
+  if ((count > 0) && ((cloneV == NULL) || (origV == NULL)))
+  {
+    for (int i = 0; i < count; i++)
+      resultsV[i] = DB_ERR;                          // the broker reads these, not what is returned
+    if (cloneV != NULL)
+      free(cloneV);
     return DB_ERR;
+  }
 
   int ix = 0;
 
@@ -100,7 +106,6 @@ int corDbEntityBulkCreate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   if (corDbLockedStore == NULL)
     return DB_ERR;                                     // no store: no log for it, or no memory
 
-  CorNode* entities = corDbEntities(tenantP);
   bool     anyOk    = false;
 
   ix = 0;
@@ -126,27 +131,7 @@ int corDbEntityBulkCreate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
     // UPDATE endpoint next door - 530 requests/s where batchUpdate does 12 968 -
     // and it got worse as the store grew, because a batch create is the one
     // operation that makes the store it is scanning bigger with every entity.
-    //
-    // The walk stays as the fallback for a store with no index, on the same
-    // reasoning as corDbEntityRetrieve: a NULL index must not mean "not there".
-    //
-    bool exists = false;
-
-    if (corDbIndexLookup(corDbStoreOf(tenantP), idP->value.s) != NULL)
-      exists = true;
-    else if (corDbStoreOf(tenantP)->idToPrevEntity == NULL)
-    {
-      for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next)
-      {
-        CorNode* existingId = corTreeLookup(eP, "id");
-        if (existingId != NULL && existingId->type == CorString &&
-            strcmp(existingId->value.s, idP->value.s) == 0)
-        {
-          exists = true;
-          break;
-        }
-      }
-    }
+    bool exists = (corDbIndexLookup(corDbLockedStore, idP->value.s) != NULL);
 
     CorNode* cloneP = cloneV[ix];
 
@@ -166,7 +151,7 @@ int corDbEntityBulkCreate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
       continue;
     }
 
-    corDbIndexLink(corDbStoreOf(tenantP), cloneP);
+    corDbIndexLink(corDbLockedStore, cloneP);
     corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, ix, cloneP);
     if (ix < hist.n)
       corDbHistoryCreatedPre(corDbLockedStore, &hist.v[ix], corDbFullView(cloneP, corRest.kallocP), corRest.kallocP);

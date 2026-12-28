@@ -66,34 +66,9 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
     if (corDbLockedStore == NULL)
       return DB_ERR;                                     // no store: no log for it, or no memory
 
-    CorNode* entities = corDbEntities(tenantP);
-
-    //
-    // Check for duplicate
-    //
-    // One hop via the id index instead of a walk of the whole store with a
-    // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-    // indexed, it runs exactly once for the hit and not at all for a miss;
-    // unindexed - a store that predates the index - it walks as it always did.
-    //
-    CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-    CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-    bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
-
-    for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-         eP != NULL;
-         eP = indexed ? NULL : eP->next)
-    {
-      CorNode* idP = corTreeLookup(eP, "id");
-
-      if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-      {
-        rc = DB_ALREADY_EXISTS;
-        break;
-      }
-    }
-
-    if (rc == DB_OK)
+    if (corDbIndexLookup(corDbLockedStore, entityId) != NULL)
+      rc = DB_ALREADY_EXISTS;
+    else
     {
       //
       // Reject geometry a 2dsphere index would refuse (degenerate / self-
@@ -110,7 +85,7 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
       }
       else
       {
-        corDbIndexLink(corDbStoreOf(tenantP), cloneP);
+        corDbIndexLink(corDbLockedStore, cloneP);
         corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
         corDbHistoryCreatedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corRest.kallocP);
         return DB_OK;

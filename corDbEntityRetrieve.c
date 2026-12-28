@@ -23,34 +23,6 @@
 
 // -----------------------------------------------------------------------------
 //
-// entityFind - the stored entity, NULL: not there. The caller holds the store's lock
-//
-static CorNode* entityFind(Tenant* tenantP, const char* entityId)
-{
-  CorNode* hitP = corDbIndexLookup(corDbStoreOf(tenantP), entityId);
-
-  if ((hitP != NULL) || (corDbStoreOf(tenantP)->idToPrevEntity != NULL))
-    return hitP;                                      // O(1) via the id index: there, or indexed and not there
-
-  //
-  // The walk is the fallback for a store built before the index existed - it cannot happen in a running broker,
-  // but a NULL index must not mean "entity not found".
-  //
-  for (CorNode* eP = corDbEntities(tenantP)->value.head; eP != NULL; eP = eP->next)
-  {
-    CorNode* idP = corTreeLookup(eP, "id");
-
-    if ((idP != NULL) && (idP->type == CorString) && (strcmp(idP->value.s, entityId) == 0))
-      return eP;
-  }
-
-  return NULL;
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
 // entityCopy - the entity, or with an attrName its own members and that attribute, copied under the store's read lock
 //
 // Into the request arena (freed at request end), matching mongoc's retrieve. A NULL (malloc) copy would leak - no
@@ -63,7 +35,7 @@ static int entityCopy(Tenant* tenantP, const char* entityId, const char* attrNam
   if (corDbLockedStore == NULL)
     return DB_ERR;                                     // no store: no log for it, or no memory
 
-  CorNode* storeEntityP = entityFind(tenantP, entityId);
+  CorNode* storeEntityP = corDbIndexLookup(corDbLockedStore, entityId);
 
   if (storeEntityP == NULL)
     return DB_NOT_FOUND;
@@ -125,7 +97,7 @@ int corDbEntityTypes(Tenant* tenantP, const char* entityId, CorNode** typePP)
   if (corDbLockedStore == NULL)
     return DB_ERR;                                     // no store: no log for it, or no memory
 
-  CorNode* storeEntityP = entityFind(tenantP, entityId);
+  CorNode* storeEntityP = corDbIndexLookup(corDbLockedStore, entityId);
 
   if (storeEntityP == NULL)
     return DB_NOT_FOUND;

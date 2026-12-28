@@ -6,12 +6,13 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
+#include <stdbool.h>                                  // bool
 #include <string.h>                                   // strcmp
 
 #include "corTree/CorNode.h"                          // CorNode
 #include "corTree/corTreeBuilder.h"                   // corTreeObject, corTreeInteger, corTreeChildAdd
+#include "corTree/corTreeFree.h"                      // corTreeFree
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
-
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_ERR
 #include "corDB/corDbLog.h"                           // CorDbLogSubPut
 #include "corDB/corDbPersist.h"                       // corDbPersistAppend
@@ -22,27 +23,66 @@
 
 // -----------------------------------------------------------------------------
 //
-// intMember - the integer member 'name' of 'objectP', made if it is not there (NULL: out of memory)
+// Stat - one integer member of a subscription's or a registration's statistics: 'value' is added to it, or it is set to it;
+// with value 0 the member is left alone
 //
-static CorNode* intMember(CorNode* objectP, const char* name)
+typedef struct Stat
 {
-  CorNode* nP = corTreeLookup(objectP, name);
+  const char*  name;
+  long long    value;
+  bool         add;
+} Stat;
 
-  if ((nP != NULL) && (nP->type == CorInt))
-    return nP;
 
-  if (nP != NULL)                                     // not an integer - taken over
+
+// -----------------------------------------------------------------------------
+//
+// statsSet - all of 'statV' into 'objectP', the members not there made; false: out of memory, and nothing is changed
+//
+static bool statsSet(CorNode* objectP, const Stat* statV, int stats)
+{
+  CorNode* newV[5];
+  int      ix;
+
+  for (ix = 0; ix < stats; ix++)
   {
-    nP->type    = CorInt;
-    nP->value.i = 0;
-    return nP;
+    newV[ix] = NULL;
+
+    if ((statV[ix].value == 0) || (corTreeLookup(objectP, statV[ix].name) != NULL))
+      continue;
+
+    newV[ix] = corTreeInteger(NULL, statV[ix].name, 0);
+    if (newV[ix] == NULL)
+    {
+      while (--ix >= 0)
+      {
+        if (newV[ix] != NULL)
+          corTreeFree(newV[ix]);
+      }
+      return false;
+    }
   }
 
-  nP = corTreeInteger(NULL, name, 0);
-  if (nP != NULL)
-    corTreeChildAdd(objectP, nP);
+  for (ix = 0; ix < stats; ix++)
+  {
+    if (statV[ix].value == 0)
+      continue;
 
-  return nP;
+    if (newV[ix] != NULL)
+      corTreeChildAdd(objectP, newV[ix]);
+
+    CorNode* nP = corTreeLookup(objectP, statV[ix].name);
+
+    if (nP->type != CorInt)                           // not an integer - taken over
+    {
+      nP->type    = CorInt;
+      nP->value.i = 0;
+    }
+
+    nP->value.i = (statV[ix].add ? nP->value.i : 0) + statV[ix].value;
+  }
+
+  return true;
 }
 
 
@@ -81,24 +121,29 @@ int corDbSubscriptionStatsFlush(Tenant* tenantP, const char* subId, int deltaSen
   if (subP == NULL)
     return DB_NOT_FOUND;
 
-  CorNode* notifP = corTreeLookup(subP, "notification");
-
-  if ((notifP == NULL) || (notifP->type != CorObject))
+  const Stat statV[5] =
   {
+    { "timesSent",        deltaSent,                    true  },
+    { "timesFailed",      deltaFailed,                  true  },
+    { "lastNotification", (long long) lastNotification, false },
+    { "lastSuccess",      (long long) lastSuccess,      false },
+    { "lastFailure",      (long long) lastFailure,      false }
+  };
+  CorNode* notifP = corTreeLookup(subP, "notification");
+  bool     found  = (notifP != NULL) && (notifP->type == CorObject);
+
+  if (found == false)
     notifP = corTreeObject(NULL, "notification");
-    if (notifP == NULL)
-      return DB_ERR;
-    corTreeChildAdd(subP, notifP);
+
+  if ((notifP == NULL) || (statsSet(notifP, statV, 5) == false))
+  {
+    if ((notifP != NULL) && (found == false))
+      corTreeFree(notifP);
+    return DB_ERR;
   }
 
-  CorNode* nP;
-
-  if ((deltaSent   != 0) && ((nP = intMember(notifP, "timesSent"))   != NULL))  nP->value.i += deltaSent;
-  if ((deltaFailed != 0) && ((nP = intMember(notifP, "timesFailed")) != NULL))  nP->value.i += deltaFailed;
-
-  if ((lastNotification != 0) && ((nP = intMember(notifP, "lastNotification")) != NULL))  nP->value.i = (long long) lastNotification;
-  if ((lastSuccess      != 0) && ((nP = intMember(notifP, "lastSuccess"))      != NULL))  nP->value.i = (long long) lastSuccess;
-  if ((lastFailure      != 0) && ((nP = intMember(notifP, "lastFailure"))      != NULL))  nP->value.i = (long long) lastFailure;
+  if (found == false)
+    corTreeChildAdd(subP, notifP);
 
   corDbPersistAppend(corDbLockedStore->persistP, CorDbLogSubPut, subP);
 
@@ -143,13 +188,16 @@ int corDbRegistrationStatsFlush(Tenant* tenantP, const char* regId, int deltaSen
   if (regP == NULL)
     return DB_NOT_FOUND;
 
-  CorNode* nP;
+  const Stat statV[4] =
+  {
+    { "timesSent",   deltaSent,               true  },
+    { "timesFailed", deltaFailed,             true  },
+    { "lastSuccess", (long long) lastSuccess, false },
+    { "lastFailure", (long long) lastFailure, false }
+  };
 
-  if ((deltaSent   != 0) && ((nP = intMember(regP, "timesSent"))   != NULL))  nP->value.i += deltaSent;
-  if ((deltaFailed != 0) && ((nP = intMember(regP, "timesFailed")) != NULL))  nP->value.i += deltaFailed;
-
-  if ((lastSuccess != 0) && ((nP = intMember(regP, "lastSuccess")) != NULL))  nP->value.i = (long long) lastSuccess;
-  if ((lastFailure != 0) && ((nP = intMember(regP, "lastFailure")) != NULL))  nP->value.i = (long long) lastFailure;
+  if (statsSet(regP, statV, 4) == false)
+    return DB_ERR;
 
   corDbPersistAppend(corDbLockedStore->persistP, CorDbLogRegPut, regP);
 

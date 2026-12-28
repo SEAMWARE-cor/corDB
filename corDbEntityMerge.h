@@ -22,11 +22,19 @@ struct CorDbPersist;
 
 // -----------------------------------------------------------------------------
 //
-// corDbApplyReportToLive - apply a merge report to a live stored entity,
-// copying changed attributes (and refreshed modifiedAt/type/scope) from the
-// already-merged `merged` tree. Shared by the single-entity and batch paths.
+// corDbMergePrepare - BEFORE the write lock: what a merge report puts into the store - the members it says changed and, with
+// any change, modifiedAt, type and scope - each a malloc clone in the store's form (corDbSysTimes.h), the children of one
+// request-arena object. `merged` is the already-merged request-arena tree the report was produced against. NULL: out of
+// memory, nothing kept.
 //
-extern void corDbApplyReportToLive(CorNode* live, CorNode* merged, LdMergeReport* reportP);
+// corDbMergeApply    - under it: those moved into the live entity (what they replace freed), the deleted ones removed
+// corDbMergePrepFree - after it: what was not taken freed
+//
+// Shared by the single-entity and batch paths.
+//
+extern CorNode* corDbMergePrepare(CorNode* merged, LdMergeReport* reportP);
+extern void     corDbMergeApply(CorNode* live, CorNode* prepP, LdMergeReport* reportP);
+extern void     corDbMergePrepFree(CorNode* prepP);
 
 
 
@@ -50,7 +58,7 @@ extern int corDbEntityChangesApplyIf(Tenant* tenantP, const char* entityId, CorN
 // -----------------------------------------------------------------------------
 //
 // corDbPersistMerged - the log record of a merge applied to 'live' (CorDbLogAttrsPut: the attributes
-// the report names, not the entity); under the write lock, after corDbApplyReportToLive
+// the report names, not the entity); under the write lock, after corDbMergeApply
 //
 extern void corDbPersistMerged(struct CorDbPersist* persistP, CorNode* live, LdMergeReport* reportP);
 

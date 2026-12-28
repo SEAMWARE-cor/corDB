@@ -68,39 +68,20 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
     if (corDbLockedStore == NULL)
       return DB_ERR;                                     // no store: no log for it, or no memory
 
-    CorNode* entities = corDbEntities(tenantP);
+    oldP = corDbIndexLookup(corDbLockedStore, entityId);
 
-    //
-    // One hop via the id index instead of a walk of the whole store with a
-    // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-    // indexed, it runs exactly once for the hit and not at all for a miss;
-    // unindexed - a store that predates the index - it walks as it always did.
-    //
-    CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-    CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-    bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
-
-    for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-         eP != NULL;
-         eP = indexed ? NULL : eP->next)
+    if (oldP != NULL)
     {
-      CorNode* idP = corTreeLookup(eP, "id");
-
-      if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-      {
-        // Replace in place so the entity keeps its store (creation-order)
-        // position — a GET without orderBy stays stable and matches mongoc,
-        // which preserves createdAt on Replace.
-        //
-        // Through the index, which swaps in O(1) and re-points the successor's entry, which
-        // named the OLD node as its predecessor - see corDbIndex.c.
-        //
-        corDbIndexReplace(corDbStoreOf(tenantP), eP, cloneP);
-        corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
-        corDbHistoryReplacedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corDbFullView(eP, corRest.kallocP), corRest.kallocP);
-        oldP = eP;
-        break;
-      }
+      // Replace in place so the entity keeps its store (creation-order)
+      // position — a GET without orderBy stays stable and matches mongoc,
+      // which preserves createdAt on Replace.
+      //
+      // Through the index, which swaps in O(1) and re-points the successor's entry, which
+      // named the OLD node as its predecessor - see corDbIndex.c.
+      //
+      corDbIndexReplace(corDbLockedStore, oldP, cloneP);
+      corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
+      corDbHistoryReplacedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corDbFullView(oldP, corRest.kallocP), corRest.kallocP);
     }
   }
 

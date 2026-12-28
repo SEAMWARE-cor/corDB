@@ -54,7 +54,11 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   bool      anyOk = false;
 
   if (goneV == NULL)
+  {
+    for (int i = 0; i < N; i++)
+      resultsV[i] = DB_ERR;                          // the broker reads these, not what is returned
     return DB_ERR;
+  }
 
   //
   // Their history records (--troe corDB), encoded before the lock
@@ -74,29 +78,9 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
       return DB_ERR;
     }
 
-    CorDbStore* storeP   = corDbStoreOf(tenantP);
-    CorNode*    entities = corDbEntities(tenantP);
-    bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);
-
     for (int i = 0; i < N; i++)
     {
-      CorNode* match = NULL;
-
-      if (indexed)
-        match = corDbIndexLookup(storeP, idV[i]);
-      else
-      {
-        for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next)
-        {
-          const char* storedId = corDbEntityId(eP);
-
-          if ((storedId != NULL) && (strcmp(storedId, idV[i]) == 0))
-          {
-            match = eP;
-            break;
-          }
-        }
-      }
+      CorNode* match = corDbIndexLookup(corDbLockedStore, idV[i]);
 
       if (match == NULL)
       {
@@ -104,7 +88,7 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
         continue;
       }
 
-      corDbIndexUnlink(storeP, match);
+      corDbIndexUnlink(corDbLockedStore, match);
       corDbPersistAppendId(corDbLockedStore->persistP, CorDbLogEntityDelete, idV[i]);
       if (histV != NULL)
         corDbHistoryDeletedPre(corDbLockedStore, &histV[i], idV[i]);

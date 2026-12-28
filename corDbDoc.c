@@ -37,7 +37,15 @@ static CorNode* docClone(const char* docId, CorNode* docP)
   if (cloneP == NULL)
     return NULL;
 
-  corTreeChildAdd(cloneP, corTreeString(NULL, "id", docId));
+  CorNode* idP = corTreeString(NULL, "id", docId);
+
+  if (idP == NULL)
+  {
+    corTreeFree(cloneP);
+    return NULL;
+  }
+
+  corTreeChildAdd(cloneP, idP);
 
   for (CorNode* mP = docP->value.head; mP != NULL; mP = mP->next)
   {
@@ -210,8 +218,18 @@ int corDbDocQueryIn(Tenant* tenantP, const char* collection, CorAlloc* allocP, C
   CorNode* collP  = corDbStoreDocs(corDbLockedStore, collection, false);
   CorNode* arrayP = corTreeArray(allocP, NULL);
 
+  if (arrayP == NULL)
+    return DB_ERR;
+
   for (CorNode* dP = (collP != NULL) ? collP->value.head : NULL; dP != NULL; dP = dP->next)
-    corTreeChildAdd(arrayP, corTreeClone(allocP, dP));
+  {
+    CorNode* cloneP = corTreeClone(allocP, dP);
+
+    if (cloneP == NULL)
+      return DB_ERR;
+
+    corTreeChildAdd(arrayP, cloneP);
+  }
 
   *arrayPP = arrayP;
   return DB_OK;

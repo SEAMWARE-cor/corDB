@@ -45,38 +45,19 @@ int corDbEntityDelete(Tenant* tenantP, const char* entityId)
     corDbHistoryDeletePrepare(&hist, entityId, corRest.kallocP);
 
   {
-  COR_DB_WRITE(tenantP);
+    COR_DB_WRITE(tenantP);
 
-  if (corDbLockedStore == NULL)
-    return DB_ERR;                                     // no store: no log for it, or no memory
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
-  CorNode* entities = corDbEntities(tenantP);
+    goneP = corDbIndexLookup(corDbLockedStore, entityId);
 
-  //
-  // One hop via the id index instead of a walk of the whole store with a
-  // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-  // indexed, it runs exactly once for the hit and not at all for a miss;
-  // unindexed - a store that predates the index - it walks as it always did.
-  //
-  CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-  CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-  bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
-
-  for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-       eP != NULL;
-       eP = indexed ? NULL : eP->next)
-  {
-    CorNode* idP = corTreeLookup(eP, "id");
-
-    if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
+    if (goneP != NULL)
     {
-      corDbIndexUnlink(idxStoreP, eP);
+      corDbIndexUnlink(corDbLockedStore, goneP);
       corDbPersistAppendId(corDbLockedStore->persistP, CorDbLogEntityDelete, entityId);
       corDbHistoryDeletedPre(corDbLockedStore, &hist, entityId);
-      goneP = eP;
-      break;
     }
-  }
   }
 
   free(hist.event.buf);

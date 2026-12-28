@@ -253,6 +253,26 @@ static void indexGrow(CorDbStore* storeP, int slots)
 
 // -----------------------------------------------------------------------------
 //
+// tableDrop - no table: lookups walk the list, until a write that links an entity builds one again (indexReady)
+//
+static void tableDrop(CorDbStore* storeP)
+{
+  if (storeP->idToPrevEntity != NULL)
+    corHashRelease(storeP->idToPrevEntity);
+  if (storeP->idxOld != NULL)
+    corHashRelease(storeP->idxOld);
+
+  storeP->idToPrevEntity = NULL;
+  storeP->idxOld         = NULL;
+  storeP->idxOldMoved    = 0;
+  storeP->idxSlots       = 0;
+  storeP->idxCount       = 0;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // indexRebuild - a table built from the list, at least 'slots' big and big enough for the list
 //
 // For the first table (the store's entities loaded, or the first entity) and for the fallback
@@ -271,34 +291,34 @@ static void indexRebuild(CorDbStore* storeP, int slots)
 
   CorHashTable* newP = corHashTableCreate(NULL, idHash, idCompare, slots);
 
-  if (newP == NULL)
-    return;                                          // keep the old one; slower, not wrong
+  bool          whole = (newP != NULL);
 
   CorNode* prevEntityP = storeP->entities;          // the first entity's predecessor: the array
   int      count       = 0;
 
-  for (CorNode* eP = storeP->entities->value.head; eP != NULL; prevEntityP = eP, eP = eP->next)
+  for (CorNode* eP = storeP->entities->value.head; whole && (eP != NULL); prevEntityP = eP, eP = eP->next)
   {
     const char* id = corDbEntityId(eP);
 
     if (id != NULL)
     {
-      corHashItemAdd(newP, id, prevEntityP);
+      whole = (corHashItemAdd(newP, id, prevEntityP) == 0);
       ++count;
     }
   }
 
-  if (storeP->idToPrevEntity != NULL)
-    corHashRelease(storeP->idToPrevEntity);
+  tableDrop(storeP);
 
-  if (storeP->idxOld != NULL)
-    corHashRelease(storeP->idxOld);
+  if (whole == false)                                // out of memory: no table - every caller then walks the list
+  {
+    if (newP != NULL)
+      corHashRelease(newP);
+    return;
+  }
 
   storeP->idToPrevEntity = newP;
   storeP->idxSlots       = slots;
   storeP->idxCount       = count;
-  storeP->idxOld         = NULL;
-  storeP->idxOldMoved    = 0;
 }
 
 
@@ -332,11 +352,41 @@ static void entryDel(CorDbStore* storeP, const char* id)
     storeP->idxCount -= 1;
 }
 
-static void entryAdd(CorDbStore* storeP, const char* id, CorNode* prevEntityP)
+static bool entryAdd(CorDbStore* storeP, const char* id, CorNode* prevEntityP)
 {
   entryDel(storeP, id);
-  corHashItemAdd(storeP->idToPrevEntity, id, prevEntityP);
+  if (corHashItemAdd(storeP->idToPrevEntity, id, prevEntityP) != 0)
+    return false;
+
   storeP->idxCount += 1;
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// entryOf - an id's entry itself, for the predecessor in it to be changed in place: a removal and an addition would
+// allocate, under the write lock - and an addition can fail. NULL: none.
+//
+static CorHashListItem* entryOf(CorDbStore* storeP, const char* id)
+{
+  CorHashTable* tableV[] = { storeP->idToPrevEntity, storeP->idxOld };
+  unsigned int  hash     = idHash(id);
+
+  for (int ix = 0; ix < 2; ix++)
+  {
+    if (tableV[ix] == NULL)
+      continue;
+
+    for (CorHashListItem* itemP = tableV[ix]->array[hash & tableV[ix]->mask]; itemP != NULL; itemP = itemP->next)
+    {
+      if ((itemP->hashCode == hash) && (idCompare(id, itemP->data) == 0))
+        return itemP;
+    }
+  }
+
+  return NULL;
 }
 
 
@@ -425,7 +475,11 @@ void corDbIndexLink(CorDbStore* storeP, CorNode* entityP)
     return;
 
   indexMigrate(storeP, COR_DB_INDEX_MOVE);
-  entryAdd(storeP, id, prevEntityP);
+  if (entryAdd(storeP, id, prevEntityP) == false)    // out of memory: a table without it would say it is not there
+  {
+    tableDrop(storeP);
+    return;
+  }
 
   if (storeP->idxCount > (storeP->idxSlots * COR_DB_INDEX_LOAD))
     indexGrow(storeP, storeP->idxSlots * COR_DB_INDEX_GROWTH);
@@ -489,9 +543,10 @@ void corDbIndexUnlink(CorDbStore* storeP, CorNode* entityP)
 
     if (nextId != NULL)
     {
-      entryDel(storeP, nextId);                     // named entityP: drop it while that still holds
-      corHashItemAdd(storeP->idToPrevEntity, nextId, prevEntityP);
-      storeP->idxCount += 1;
+      CorHashListItem* nextItemP = entryOf(storeP, nextId);   // names entityP: found while that still holds
+
+      if (nextItemP != NULL)
+        nextItemP->data = prevEntityP;
     }
   }
 
@@ -551,13 +606,11 @@ void corDbIndexReplace(CorDbStore* storeP, CorNode* oldP, CorNode* newP)
 
   //
   // The swapped entity's own entry names its predecessor, which does not change. The successor's
-  // entry names oldP - dropped while oldP is still linked (idCompare reads through it), re-added
-  // naming newP once newP is in its place.
+  // entry names oldP - found while oldP is still linked (idCompare reads through it), and names newP
+  // once newP is in its place.
   //
-  const char* nextId = (nextP != NULL) ? corDbEntityId(nextP) : NULL;
-
-  if (nextId != NULL)
-    entryDel(storeP, nextId);
+  const char*      nextId    = (nextP != NULL)  ? corDbEntityId(nextP)     : NULL;
+  CorHashListItem* nextItemP = (nextId != NULL) ? entryOf(storeP, nextId) : NULL;
 
   newP->next = nextP;
   oldP->next = NULL;
@@ -570,11 +623,8 @@ void corDbIndexReplace(CorDbStore* storeP, CorNode* oldP, CorNode* newP)
   if (entities->value.tail == oldP)
     entities->value.tail = newP;
 
-  if (nextId != NULL)
-  {
-    corHashItemAdd(storeP->idToPrevEntity, nextId, newP);
-    storeP->idxCount += 1;
-  }
+  if (nextItemP != NULL)
+    nextItemP->data = newP;
 
 #if COR_FEATURE_TYPE_INDEX
   corDbTypeIndexReplace(storeP, oldP, newP);         // newP in place: its types' lists see it where oldP was
@@ -595,8 +645,21 @@ void corDbIndexReplace(CorDbStore* storeP, CorNode* oldP, CorNode* newP)
 //
 CorNode* corDbIndexLookup(CorDbStore* storeP, const char* entityId)
 {
-  if ((storeP == NULL) || (storeP->idToPrevEntity == NULL) || (entityId == NULL))
+  if ((storeP == NULL) || (entityId == NULL))
     return NULL;
+
+  if (storeP->idToPrevEntity == NULL)                // no table: no entity yet, or there was no memory for one
+  {
+    for (CorNode* eP = storeP->entities->value.head; eP != NULL; eP = eP->next)
+    {
+      const char* id = corDbEntityId(eP);
+
+      if ((id != NULL) && (strcmp(id, entityId) == 0))
+        return eP;
+    }
+
+    return NULL;
+  }
 
   CorNode* prevEntityP = tableLookup(storeP, entityId);
 
@@ -607,7 +670,7 @@ CorNode* corDbIndexLookup(CorDbStore* storeP, const char* entityId)
 
 // -----------------------------------------------------------------------------
 //
-// corDbIndexPrev - the entity before this one in the store's list, or NULL (it is the first, or not indexed)
+// corDbIndexPrev - the entity before this one in the store's list, or NULL (it is the first)
 //
 // The index holds exactly that - an entity's predecessor - so it is one hash lookup. For walking the
 // store backwards (a page before a position - DbQueryFilter.seekBefore).
@@ -616,8 +679,18 @@ CorNode* corDbIndexPrev(CorDbStore* storeP, CorNode* entityP)
 {
   const char* id = (entityP != NULL) ? corDbEntityId(entityP) : NULL;
 
-  if ((storeP == NULL) || (storeP->idToPrevEntity == NULL) || (id == NULL))
+  if ((storeP == NULL) || (id == NULL))
     return NULL;
+
+  if (storeP->idToPrevEntity == NULL)
+  {
+    CorNode* prevP = NULL;
+
+    for (CorNode* eP = storeP->entities->value.head; (eP != NULL) && (eP != entityP); eP = eP->next)
+      prevP = eP;
+
+    return prevP;
+  }
 
   CorNode* prevEntityP = tableLookup(storeP, id);
 

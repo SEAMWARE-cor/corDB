@@ -48,69 +48,49 @@ int corDbEntityAttrsSet(Tenant* tenantP, const char* entityId,
   if (corDbLockedStore == NULL)
     return DB_ERR;                                     // no store: no log for it, or no memory
 
-  CorNode* entities = corDbEntities(tenantP);
-  if (entities == NULL)
+  CorNode* eP = corDbIndexLookup(corDbLockedStore, entityId);
+
+  if (eP == NULL)
     return DB_NOT_FOUND;
 
-  //
-  // One hop via the id index instead of a walk of the whole store with a
-  // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-  // indexed, it runs exactly once for the hit and not at all for a miss;
-  // unindexed - a store that predates the index - it walks as it always did.
-  //
-  CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-  CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-  bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
+  // NULL allocator → malloc heap (tenant store lifetime)
+  ldEntityAttrsSet(eP, fragmentDb, overwriteScope, ts, reportP, NULL);   // keeps an inherited createdAt inherited (0x04)
 
-  for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-       eP != NULL;
-       eP = indexed ? NULL : eP->next)
+  // The attributes it wrote: their types kept in the nodes, as corDbTreeIn keeps them
+  for (CorNode* mP = (fragmentDb != NULL) ? fragmentDb->value.head : NULL; mP != NULL; mP = mP->next)
   {
-    CorNode* idP = corTreeLookup(eP, "id");
-    if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-    {
-      // NULL allocator → malloc heap (tenant store lifetime)
-      ldEntityAttrsSet(eP, fragmentDb, overwriteScope, ts, reportP, NULL);   // keeps an inherited createdAt inherited (0x04)
-
-      // The attributes it wrote: their types kept in the nodes, as corDbTreeIn keeps them
-      for (CorNode* mP = (fragmentDb != NULL) ? fragmentDb->value.head : NULL; mP != NULL; mP = mP->next)
-      {
-        if ((mP->type == CorObject) && (mP->name != NULL))
-          corDbAttrFold(corTreeLookup(eP, mP->name));
-      }
-
-      //
-      // The log record: the members the fragment names, as the entity has them now, and what the
-      // write refreshes beside them - not the entity (corDbPersistAppendAttrs)
-      //
-      const char* names[64];
-      int         n    = 0;
-      bool        many = false;
-
-      for (CorNode* mP = (fragmentDb != NULL) ? fragmentDb->value.head : NULL; mP != NULL; mP = mP->next)
-      {
-        if (n == 61)
-        {
-          many = true;
-          break;
-        }
-        names[n++] = mP->name;
-      }
-
-      if (many)                                      // that many attributes: the entity
-        corDbPersistAppend(corDbLockedStore->persistP, CorDbLogEntityPut, eP);
-      else
-      {
-        names[n++] = LD_VOCAB_MODIFIED_AT;
-        names[n++] = "type";
-        names[n++] = LD_VOCAB_SCOPE;
-        corDbPersistAppendAttrs(corDbLockedStore->persistP, eP, names, n);
-      }
-      corDbIndexChanged(corDbLockedStore, eP, names, many ? -1 : n);   // what the type and value indexes hold of it
-      corDbHistoryMerged(corDbLockedStore, eP, reportP, corRest.kallocP);
-      return DB_OK;
-    }
+    if ((mP->type == CorObject) && (mP->name != NULL))
+      corDbAttrFold(corTreeLookup(eP, mP->name));
   }
 
-  return DB_NOT_FOUND;
+  //
+  // The log record: the members the fragment names, as the entity has them now, and what the
+  // write refreshes beside them - not the entity (corDbPersistAppendAttrs)
+  //
+  const char* names[64];
+  int         n    = 0;
+  bool        many = false;
+
+  for (CorNode* mP = (fragmentDb != NULL) ? fragmentDb->value.head : NULL; mP != NULL; mP = mP->next)
+  {
+    if (n == 61)
+    {
+      many = true;
+      break;
+    }
+    names[n++] = mP->name;
+  }
+
+  if (many)                                      // that many attributes: the entity
+    corDbPersistAppend(corDbLockedStore->persistP, CorDbLogEntityPut, eP);
+  else
+  {
+    names[n++] = LD_VOCAB_MODIFIED_AT;
+    names[n++] = "type";
+    names[n++] = LD_VOCAB_SCOPE;
+    corDbPersistAppendAttrs(corDbLockedStore->persistP, eP, names, n);
+  }
+  corDbIndexChanged(corDbLockedStore, eP, names, many ? -1 : n);   // what the type and value indexes hold of it
+  corDbHistoryMerged(corDbLockedStore, eP, reportP, corRest.kallocP);
+  return DB_OK;
 }

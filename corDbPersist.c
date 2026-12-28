@@ -3695,6 +3695,9 @@ bool corDbPersistOn(void)
 //
 int corDbPersistPreAdd(CorDbPre* preP, CorNode* bodyP)
 {
+  if (preP->full)
+    return -1;
+
   if (preP->n == preP->size)
   {
     int size = (preP->size == 0) ? 4 : preP->size * 2;
@@ -3706,7 +3709,10 @@ int corDbPersistPreAdd(CorDbPre* preP, CorNode* bodyP)
     if (lenV != NULL) preP->lenV = lenV;
     if (crcV != NULL) preP->crcV = crcV;
     if (crcV == NULL)
+    {
+      preP->full = true;
       return -1;
+    }
 
     preP->size = size;
   }
