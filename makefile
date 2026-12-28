@@ -288,7 +288,7 @@ $(TEST): $(OBJECTS) $(TEST_OBJECTS) $(TEST_ARCHIVES)
 
 $(OBJDIR)/test/%.o: test/%.c $(OBJDIR)/dbAbiStamp.h $(OBJDIR)/.flags
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(VERSION_DEF) -DCOR_DB_RAM_ONLY=0 -I. -I$(OBJDIR) -c $< -o $@
+	$(CC) $(CFLAGS) $(VERSION_DEF) -D_GNU_SOURCE -DCOR_DB_RAM_ONLY=0 -I. -I$(OBJDIR) -c $< -o $@
 
 $(OBJDIR)/test/corUnitTest.o: $(COR_LIBS)/corBase/corUnitTest.c $(OBJDIR)/.flags
 	@mkdir -p $(dir $@)

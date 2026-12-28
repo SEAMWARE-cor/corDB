@@ -6,13 +6,18 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
+#include <errno.h>                                       // ENOSPC
+#include <pthread.h>                                     // pthread_create
 #include <stdio.h>                                       // snprintf
 #include <stdlib.h>                                      // free
 #include <string.h>                                      // strcmp
 #include <sys/stat.h>                                    // chmod
+#include <sys/mman.h>                                    // mmap
+#include <sys/uio.h>                                     // writev
 #include <unistd.h>                                      // truncate
 
 #include "corRest/CorRestState.h"                        // corRest
+#include "corTree/corTreeLookup.h"                       // corTreeLookup
 
 #include "corDB/corDbGlobals.h"                          // corDbSync
 #include "corDB/corDbLog.h"                              // corDbLogNext
@@ -478,4 +483,179 @@ COR_TEST(manySegments)
   COR_CHECK_INT(dbRun(DbClose, countIs, &n), DbRanOk);
   COR_CHECK_INT(dirCount(dbPath("db/_"), ""), 2);
   COR_CHECK_INT(dbRun(DbCrash, countIs, &n), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// aWriteBehindOneThatFailed - the log has no room for a create; another request, let in before that, writes to the entity
+//
+// The entity is in memory, not in the log: a change of it that is logged and acknowledged is a change of nothing after a crash.
+//
+static int       fallocFails = 0;                        // calls
+static int       fallocWaits = 0;                        // ms before the first of them
+static bool      failing     = false;                    // in it
+
+static int fallocNoRoom(int fd, off_t from, off_t len)
+{
+  if (__atomic_load_n(&fallocFails, __ATOMIC_ACQUIRE) == 0)
+    return __real_posix_fallocate(fd, from, len);
+
+  __atomic_store_n(&failing, true, __ATOMIC_RELEASE);
+  msSleep(fallocWaits);
+  __atomic_sub_fetch(&fallocFails, 1, __ATOMIC_ACQ_REL);
+  return ENOSPC;
+}
+
+static void padded(int ix, int size, int expected)
+{
+  request();
+  char* pad = malloc(size + 1);
+  memset(pad, 'x', size);
+  pad[size] = 0;
+  CorNode* eP = entity("{'id':'urn:E:%d','type':'Room','pad':{'type':'Property','value':'%s'}}", ix, pad);
+  free(pad);
+  char id[20];
+  snprintf(id, sizeof(id), "urn:E:%d", ix);
+  COR_CHECK_INT(db.entityCreate(&tenant0, id, eP), expected);
+}
+
+static bool behindKept = false;
+
+static void* behind(void* unused)
+{
+  LdMergeReport report = { NULL };
+
+  request();
+  CorNode* fragmentP = entity("{'n':{'type':'Property','value':7}}");
+
+  while (__atomic_load_n(&failing, __ATOMIC_ACQUIRE) == false)
+    msSleep(1);
+
+  int r = db.entityAttrsSet(&tenant0, "urn:E:1", fragmentP, true, corRest.requestStartTime, &report);
+  behindKept = (r == DB_OK) && (corRest.out.lateStatus == 0);
+  if (getenv("COR_DB_TEST_KEEP") != NULL) printf("  behind: %d, late %d\n", r, corRest.out.lateStatus);
+  corRestP = NULL;
+  return NULL;
+}
+
+static void behindLife(void* arg)
+{
+  pthread_t tid;
+
+  padded(0, 1000, DB_OK);
+  corDbSyncInterval = 60000;                             // from here no flush in the way: the room is what there is
+  msSleep(50);
+  fallocWaits = 200;
+  fallocFails = 1;
+  pthread_create(&tid, NULL, behind, NULL);
+  padded(1, 9 * 1024 * 1024, DB_OK);                     // more than there is ahead: allocated by the write itself
+  COR_CHECK(corRest.out.lateStatus == 503);
+  pthread_join(tid, NULL);
+
+  *(bool*) arg = behindKept;
+}
+
+static void behindCheck(void* arg)
+{
+  CorNode* eP = NULL;
+
+  request();
+  int r = db.entityRetrieve(&tenant0, "urn:E:1", &eP);
+
+  if (*(bool*) arg == true)
+    COR_CHECK((r == DB_OK) && (corTreeLookup(eP, "n") != NULL));
+  else
+    COR_CHECK((r == DB_OK) || (r == DB_NOT_FOUND));
+}
+
+COR_TEST(aWriteBehindOneThatFailed)
+{
+  dbDirNew();
+  bool* keptP = __real_mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+  posix_fallocateMock = fallocNoRoom;
+  COR_CHECK_INT(dbRun(DbCrash, behindLife, keptP), DbRanOk);
+  posix_fallocateMock = NULL;
+  COR_CHECK_INT(dbRun(DbCrash, behindCheck, keptP), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// aFailureDuringTheRepair - the log fails again when the repair has written the store anew and is about to say so
+//
+static int stage = 0;                                    // 1: a repair is awaited, 2: its snapshot is written, 3: go on
+
+static ssize_t writevSnapshotSeen(int fd, const struct iovec* v, int n)
+{
+  if (__atomic_load_n(&stage, __ATOMIC_ACQUIRE) == 1)
+  {
+    for (int ix = 0; ix < n; ix++)
+    {
+      if (memmem(v[ix].iov_base, v[ix].iov_len, "snapshot of '': ", 16) != NULL)
+      {
+        __atomic_store_n(&stage, 2, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&stage, __ATOMIC_ACQUIRE) == 2)
+          msSleep(1);
+        break;
+      }
+    }
+  }
+
+  return __real_writev(fd, v, n);
+}
+
+static void duringRepairLife(void* unused)
+{
+  CorDbPersist* pP = ((CorDbStore*) tenant0.pluginData)->persistP;
+
+  padded(0, 1000, DB_OK);
+  msSleep(50);
+
+  stage       = 1;
+  fallocFails = 1;
+  padded(1, 40 * 1024 * 1024, DB_OK);
+  COR_CHECK_INT(corRest.out.lateStatus, 503);
+
+  while (__atomic_load_n(&stage, __ATOMIC_ACQUIRE) == 1)
+    msSleep(1);
+
+  //
+  // The repair's snapshot is there. Held here, the repair goes on to its end but for the mutex it needs - and another write
+  // fails: one that was let in before the pause, as far as the log can tell
+  //
+  pthread_mutex_lock(&pP->ioMutex);
+  __atomic_store_n(&stage, 3, __ATOMIC_RELEASE);
+  msSleep(100);
+
+  CorNode* bodyP;
+
+  request();
+  fallocFails = 1;
+  char* pad = malloc(40 * 1024 * 1024);
+  memset(pad, 'x', 40 * 1024 * 1024 - 1);
+  pad[40 * 1024 * 1024 - 1] = 0;
+  bodyP = json("{'id':'urn:E:2','type':'Room','pad':'%s','createdAt':1,'modifiedAt':1}", pad);
+  free(pad);
+  corDbPersistAppend(pP, CorDbLogEntityPut, bodyP);
+  COR_CHECK_INT(corDbPersistSyncWait(), CorDbNotLogged);
+  pthread_mutex_unlock(&pP->ioMutex);
+
+  uint64_t snapN = pP->log.n;
+
+  for (int ms = 0; (ms < 5000) && db.paused(NULL, 0, NULL); ms += 10)
+    msSleep(10);
+  COR_CHECK(db.paused(NULL, 0, NULL) == false);
+  COR_CHECK(pP->log.n > snapN);                          // resumed after a snapshot taken after the last failure
+}
+
+COR_TEST(aFailureDuringTheRepair)
+{
+  dbDirNew();
+  posix_fallocateMock = fallocNoRoom;
+  writevMock          = writevSnapshotSeen;
+  COR_CHECK_INT(dbRun(DbCrash, duringRepairLife, NULL), DbRanOk);
 }

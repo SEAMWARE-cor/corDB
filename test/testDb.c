@@ -53,6 +53,7 @@ uint64_t        requestTime = 1700000000000000000ULL;
 static char     logPath[128];
 static int*     failuresP;                               // shared with the lives of the test
 static int*     startedP;
+static int      failedHere;                              // in this process
 static uint64_t rndState = 1;
 static pid_t    ownerPid;
 
@@ -65,7 +66,10 @@ static pid_t    ownerPid;
 bool dbChecked(bool ok)
 {
   if ((ok == false) && (failuresP != NULL))
+  {
     __atomic_add_fetch(failuresP, 1, __ATOMIC_SEQ_CST);
+    ++failedHere;
+  }
 
   return ok;
 }
@@ -159,7 +163,7 @@ void dbDirNew(void)
   mkdir(dbDir, 0755);
 
   failuresP = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  startedP  = &failuresP[1];
+  startedP  = &failuresP[1];                             // [2...]: dbParallel's processes'
 
   snprintf(logPath, sizeof(logPath), "%s/corDB.log", testDir);
   corLogInit("corDB", testDir, false, "INFO", NULL, false, false);
@@ -197,8 +201,7 @@ bool dbInitHere(void)
 //
 DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
 {
-  int failuresBefore = *failuresP;
-  int status         = 0;
+  int status = 0;
 
   *startedP = 0;
   fflush(NULL);
@@ -208,6 +211,7 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
   if (pid == 0)
   {
     alarm(20);
+    failedHere = 0;
 
     if (dbInitHere() == false)
       _exit(1);
@@ -223,7 +227,7 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
 #ifdef COR_TEST_COVERAGE
     __gcov_dump();
 #endif
-    _exit(0);
+    _exit((failedHere == 0) ? 0 : 3);
   }
 
   if ((pid < 0) || (waitpid(pid, &status, 0) != pid))
@@ -236,7 +240,7 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
     return DbFailed;
   }
 
-  if (*failuresP != failuresBefore)
+  if (WEXITSTATUS(status) == 3)
     return DbFailed;
 
   if (WEXITSTATUS(status) == 0)
@@ -248,6 +252,53 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
   printf("  a broker's life ended with status %d\n", WEXITSTATUS(status));
   dbChecked(false);
   return DbFailed;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// dbParallel -
+//
+void dbParallel(int n, void (*func)(int ix))
+{
+  pid_t pidV[64];
+
+  fflush(NULL);
+  for (int ix = 0; ix < n; ix++)
+  {
+    pidV[ix] = fork();
+
+    if (pidV[ix] == 0)
+    {
+      alarm(20);
+      snprintf(&testDir[strlen(testDir)], sizeof(testDir) - strlen(testDir), "/%d", ix);
+      mkdir(testDir, 0755);
+      snprintf(dbDir, sizeof(dbDir), "%s/db", testDir);
+      mkdir(dbDir, 0755);
+      startedP = &failuresP[2 + ix];
+      failedHere = 0;
+      func(ix);
+      fflush(stdout);
+#ifdef COR_TEST_COVERAGE
+      __gcov_dump();
+#endif
+      _exit(0);
+    }
+  }
+
+  for (int ix = 0; ix < n; ix++)
+  {
+    int status = 0;
+
+    if ((pidV[ix] < 0) || (waitpid(pidV[ix], &status, 0) != pidV[ix]) || (status != 0))
+    {
+      printf("  process %d of %d ended with status 0x%x\n", ix, n, status);
+      dbChecked(corUnitTestCheck(false, "a process ended well", __FILE__, __LINE__));
+    }
+  }
+
+  corUnitTestCheckInt(*failuresP, 0, "the checks that failed in the processes", __FILE__, __LINE__);
 }
 
 

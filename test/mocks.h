@@ -18,6 +18,7 @@
 #include <sys/stat.h>                   // stat
 #include <sys/statvfs.h>                // statvfs
 #include <sys/types.h>                  // ssize_t, off_t
+#include <sys/uio.h>                    // writev
 
 #include "corBase/corUnitTest.h"        // COR_MOCK
 
@@ -25,6 +26,7 @@ COR_MOCK(void*, malloc, (size_t size), (size))
 COR_MOCK(void*, calloc, (size_t n, size_t size), (n, size))
 COR_MOCK(void*, realloc, (void* p, size_t size), (p, size))
 COR_MOCK(ssize_t, write, (int fd, const void* buf, size_t n), (fd, buf, n))
+COR_MOCK(ssize_t, writev, (int fd, const struct iovec* v, int n), (fd, v, n))
 COR_MOCK(ssize_t, read, (int fd, void* buf, size_t n), (fd, buf, n))
 COR_MOCK(int, open, (const char* path, int flags, int mode), (path, flags, mode))
 COR_MOCK(int, fsync, (int fd), (fd))
