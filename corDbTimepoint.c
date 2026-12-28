@@ -299,15 +299,12 @@ static CorNode* entityAt(CorDbHistEntity* eP, uint64_t atNs, int axis, CorAlloc*
 //
 int corDbTimepointRetrieve(Tenant* tenantP, const char* entityId, uint64_t atNs, int axis, CorNode** entityPP)
 {
-  CorDbStore* storeP = corDbStoreOf(tenantP);
+  CorDbStore* storeP = corDbHistoryLock(tenantP);
 
   *entityPP = NULL;
 
-  if ((storeP == NULL) || (storeP->historyP == NULL))
+  if (storeP == NULL)
     return TROE_NOT_FOUND;
-
-  corDbHistoryDrain(storeP);                           // what is queued, applied first
-  pthread_mutex_lock(&storeP->histMutex);
 
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, entityId, NULL, false);
 
@@ -331,19 +328,17 @@ int corDbTimepointRetrieve(Tenant* tenantP, const char* entityId, uint64_t atNs,
 //
 int corDbTimepointQuery(Tenant* tenantP, DbQueryFilter* filterP, uint64_t atNs, int axis, CorNode** arrayPP)
 {
-  CorDbStore* storeP = corDbStoreOf(tenantP);
-  CorNode*    listP  = corTreeArray(corRest.kallocP, NULL);
+  CorNode* listP = corTreeArray(corRest.kallocP, NULL);
 
   *arrayPP = NULL;
 
   if (listP == NULL)
     return TROE_ERR;
 
-  if ((storeP != NULL) && (storeP->historyP != NULL))
-  {
-    corDbHistoryDrain(storeP);
-    pthread_mutex_lock(&storeP->histMutex);
+  CorDbStore* storeP = corDbHistoryLock(tenantP);
 
+  if (storeP != NULL)
+  {
     if ((filterP != NULL) && (filterP->idV != NULL) && (filterP->idV[0] != NULL))
     {
       for (char** idP = filterP->idV; *idP != NULL; idP++)

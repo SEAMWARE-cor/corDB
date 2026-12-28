@@ -128,6 +128,7 @@ typedef struct CorDbStore
   pthread_mutex_t       histMutex;
   struct CorDbHistItem* histQHead;
   struct CorDbHistItem* histQTail;
+  bool                  histDraining;                // a drain has taken the queue and is not through with it (corDbHistoryPending)
 
   //
   // A DROPPED store (corDbTenantDrop): emptied, its log dropped, and forgotten by its tenant - but not
@@ -167,6 +168,15 @@ extern CorDbStore* corDbStoreOf(Tenant* tenantP);
 extern CorDbStore* corDbStoreRead(Tenant* tenantP);
 extern CorDbStore* corDbStoreWrite(Tenant* tenantP);
 extern void        corDbStoreUnlock(CorDbStore** storePP);
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbStoreKeep - the wait and the 503 of corDbStoreUnlock, for a write under another lock than the store's: the temporal
+// API's (corDbTroeWrite.c), its lock released
+//
+extern void        corDbStoreKeep(void);
 
 
 

@@ -722,18 +722,12 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
 //
 static int corDbTroeRetrieve(Tenant* tenantP, const char* entityId, TroeQueryFilter* fP, CorNode** resultPP, TroeRangeInfo* rangeP)
 {
-  CorDbStore* storeP = corDbStoreOf(tenantP);
+  CorDbStore* storeP = corDbHistoryLock(tenantP);
 
   *resultPP = NULL;
 
-  if ((storeP == NULL) || (storeP->historyP == NULL))
+  if (storeP == NULL)
     return TROE_NOT_FOUND;
-
-  //
-  // The history index is the history mutex's, not the store lock's: what is queued applied first
-  //
-  corDbHistoryDrain(storeP);
-  pthread_mutex_lock(&storeP->histMutex);
 
   int              rc = TROE_NOT_FOUND;
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, entityId, NULL, false);
@@ -1165,8 +1159,7 @@ static bool hasAttributes(CorNode* entityP)
 //
 static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** resultPP, TroeRangeInfo* rangeP)
 {
-  CorDbStore* storeP = corDbStoreOf(tenantP);
-  CorAlloc*   kaP    = corRest.kallocP;
+  CorAlloc* kaP = corRest.kallocP;
 
   *resultPP           = corTreeArray(kaP, NULL);
   rangeP->entityCount = -1;
@@ -1175,13 +1168,6 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
   {
     COR_E("corDB: a temporal query with a q but not its parsed tree - a broker older than its corDB");
     return TROE_ERR;
-  }
-
-  if ((storeP == NULL) || (storeP->historyP == NULL))
-  {
-    if (fP->count)
-      rangeP->entityCount = 0;
-    return TROE_OK;
   }
 
   regex_t  pattern;
@@ -1197,8 +1183,16 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
     patternP = &pattern;
   }
 
-  corDbHistoryDrain(storeP);
-  pthread_mutex_lock(&storeP->histMutex);
+  CorDbStore* storeP = corDbHistoryLock(tenantP);
+
+  if (storeP == NULL)
+  {
+    if (patternP != NULL)
+      regfree(patternP);
+    if (fP->count)
+      rangeP->entityCount = 0;
+    return TROE_OK;
+  }
 
   CorDbHistory*     hP   = storeP->historyP;
   CorDbHistEntity** selV = (hP->count > 0) ? (CorDbHistEntity**) corAlloc(kaP, hP->count * sizeof(CorDbHistEntity*)) : NULL;

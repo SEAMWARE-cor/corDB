@@ -104,9 +104,13 @@ static const char* intern(CorDbHistory* hP, const char* name)
   if (copyP == NULL)
     return NULL;
 
-  hP->nameV[hP->namesN++] = copyP;
-  corHashItemAdd(hP->names, copyP, copyP);
+  if (corHashItemAdd(hP->names, copyP, copyP) != 0)    // not found again, it would be another name
+  {
+    free(copyP);
+    return NULL;
+  }
 
+  hP->nameV[hP->namesN++] = copyP;
   return copyP;
 }
 
@@ -125,7 +129,13 @@ static bool tableGrow(CorDbHistory* hP)
     return (hP->byId != NULL);                         // keep the old one: slower, not wrong
 
   for (CorDbHistEntity* eP = hP->first; eP != NULL; eP = eP->next)
-    corHashItemAdd(newP, eP->id, eP);
+  {
+    if (corHashItemAdd(newP, eP->id, eP) != 0)         // the old one again: it has them all
+    {
+      corHashRelease(newP);
+      return (hP->byId != NULL);
+    }
+  }
 
   if (hP->byId != NULL)
     corHashRelease(hP->byId);
@@ -170,16 +180,23 @@ CorDbHistEntity* corDbHistoryEntity(CorDbHistory* hP, const char* entityId, cons
     return NULL;
   }
 
-  if (entityType != NULL)
-    corDbHistoryEntityTypes(hP, eP, entityType, true);
+  //
+  // In the table last: not found there again, its history would be another entity's
+  //
+  if (((entityType != NULL) && (corDbHistoryEntityTypes(hP, eP, entityType, true) == false)) || (corHashItemAdd(hP->byId, eP->id, eP) != 0))
+  {
+    if (eP->typeV != NULL)
+      free(eP->typeV);
+    free(eP->id);
+    free(eP);
+    return NULL;
+  }
 
   if (hP->last != NULL)
     hP->last->next = eP;
   else
     hP->first = eP;
   hP->last = eP;
-
-  corHashItemAdd(hP->byId, eP->id, eP);
   ++hP->count;
 
   return eP;
@@ -201,18 +218,21 @@ const char* corDbHistoryEntityTypesJoined(CorDbHistEntity* eP, CorAlloc* kaP)
   for (int i = 0; i < eP->typeN; i++)
     len += (int) strlen(eP->typeV[i]) + 1;
 
-  char* joined = (char*) corAlloc(kaP, len + 1);
+  char* joined = (char*) corAlloc(kaP, len);
+  int   at     = 0;
 
   if (joined == NULL)
     return eP->type;
 
-  joined[0] = 0;
   for (int i = 0; i < eP->typeN; i++)
   {
-    if (i > 0)
-      strcat(joined, "\n");
-    strcat(joined, eP->typeV[i]);
+    int n = (int) strlen(eP->typeV[i]);
+
+    memcpy(&joined[at], eP->typeV[i], n);
+    joined[at + n] = '\n';
+    at            += n + 1;
   }
+  joined[at - 1] = 0;                                  // the last one's '\n'
 
   return joined;
 }
@@ -223,20 +243,24 @@ const char* corDbHistoryEntityTypesJoined(CorDbHistEntity* eP, CorAlloc* kaP)
 //
 // corDbHistoryEntityTypes -
 //
-void corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* types, bool replace)
+bool corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* types, bool replace)
 {
   if (replace)
     eP->typeN = 0;
 
-  const char* p = types;
+  const char* p  = types;
+  bool        ok = true;
 
   while (*p != 0)
   {
     const char* end = strchr(p, '\n');
     int         len = (end != NULL) ? (int) (end - p) : (int) strlen(p);
-    char        name[1024];
+    char        buf[1024];
+    char*       name = (len < (int) sizeof(buf)) ? buf : (char*) malloc(len + 1);
 
-    if ((len > 0) && (len < (int) sizeof(name)))
+    if (name == NULL)
+      ok = false;
+    else if (len > 0)
     {
       memcpy(name, p, len);
       name[len] = 0;
@@ -247,21 +271,30 @@ void corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
       for (int i = 0; (i < eP->typeN) && (have == false); i++)
         have = (eP->typeV[i] == typeP);              // interned: one pointer per name
 
-      if ((typeP != NULL) && (have == false))
+      if (typeP == NULL)
+        ok = false;
+      else if (have == false)
       {
         if (eP->typeN == eP->typeSize)
         {
           int          size = (eP->typeSize == 0) ? 2 : eP->typeSize * 2;
           const char** v    = (const char**) realloc(eP->typeV, size * sizeof(char*));
 
-          if (v == NULL)
-            break;
-          eP->typeV    = v;
-          eP->typeSize = size;
+          if (v != NULL)
+          {
+            eP->typeV    = v;
+            eP->typeSize = size;
+          }
         }
-        eP->typeV[eP->typeN++] = typeP;
+        if (eP->typeN < eP->typeSize)
+          eP->typeV[eP->typeN++] = typeP;
+        else
+          ok = false;
       }
     }
+
+    if ((name != NULL) && (name != buf))
+      free(name);
 
     if (end == NULL)
       break;
@@ -269,6 +302,11 @@ void corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
   }
 
   eP->type = (eP->typeN > 0) ? eP->typeV[0] : NULL;
+
+  if (ok == false)
+    COR_E("corDB: out of memory for the types of '%s' in its history", eP->id);
+
+  return ok;
 }
 
 
@@ -972,6 +1010,29 @@ bool corDbHistoryInstanceReplaceAt(CorDbHistory* hP, CorDbHistAttr* aP, int ix, 
 
 // -----------------------------------------------------------------------------
 //
+// corDbHistoryTypesEncode -
+//
+bool corDbHistoryTypesEncode(const char* entityId, const char* types, CorAlloc* kaP, CorBinBuffer* bufP)
+{
+  CorNode* opP     = corTreeObject(kaP, NULL);
+  CorNode* idP     = corTreeString(kaP, "id", entityId);
+  CorNode* histOpP = corTreeString(kaP, "histOp", "types");
+  CorNode* typeP   = corTreeString(kaP, "type", types);
+
+  if ((opP == NULL) || (idP == NULL) || (histOpP == NULL) || (typeP == NULL))
+    return false;
+
+  corTreeChildAdd(opP, idP);
+  corTreeChildAdd(opP, histOpP);
+  corTreeChildAdd(opP, typeP);
+
+  return corTreeBinEncode(opP, &ldBinCodec, NULL, bufP);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbHistoryOpApply - a temporal-API write's record, applied to the index: what a live write does
 // after logging it, and what recovery does replaying it - one code for both
 //
@@ -995,6 +1056,17 @@ int corDbHistoryOpApply(CorDbHistory* hP, CorNode* opP, CorAlloc* kaP)
   if (strcmp(hOpP->value.s, "entityRemoved") == 0)
   {
     corDbHistoryEntityRemove(hP, eP);
+    return 0;
+  }
+
+  if (strcmp(hOpP->value.s, "types") == 0)
+  {
+    CorNode* typeP = corTreeLookup(opP, "type");
+
+    if ((typeP == NULL) || (typeP->type != CorString))
+      return -1;
+
+    corDbHistoryEntityTypes(hP, eP, typeP->value.s, false);
     return 0;
   }
 

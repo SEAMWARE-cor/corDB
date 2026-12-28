@@ -162,6 +162,15 @@ extern void corDbPersistHistAppend(CorDbPersist* persistP, const char* body, int
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistHistPending - this thread wrote history and no current state (the temporal API's writes): what
+// corDbPersistSyncWait answers for, and with --dbSync request waits for
+//
+extern void corDbPersistHistPending(CorDbPersist* persistP);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistTenants - the tenants --dbDir has directories for, created and their stores loaded
 //
 extern bool corDbPersistTenants(void);

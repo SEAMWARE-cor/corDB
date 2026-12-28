@@ -1870,7 +1870,7 @@ static bool histOutRecord(HistOut* oP, const char* body, int bodyLen)
 // instances, the same lifecycle (lifeV, createdAtNs, deletedAtNs). The events come last and carry the
 // entity's types as they are now: a 'created' or 'replaced' sets them exactly, after the instances'
 // records added theirs - the types an instance was written with may be ones a replace took away since.
-// An entity with no event has the types its instances add, in the order this walk meets them.
+// An entity with no event gets its types from a "types" record, after those its instances add.
 //
 static bool histOutEntity(HistOut* oP, CorDbHistEntity* eP, CorAlloc* kaP)
 {
@@ -1902,6 +1902,22 @@ static bool histOutEntity(HistOut* oP, CorDbHistEntity* eP, CorAlloc* kaP)
     free(event.buf);
     if (ok == false)
       return false;
+  }
+
+  //
+  // No event: the types its instances were written with, and those that came with none (corDbTroeAttrsAdd)
+  //
+  if ((eP->lifeN == 0) && (types != NULL))
+  {
+    CorBinBuffer op = { NULL, 0, 0 };
+    bool         ok = corDbHistoryTypesEncode(eP->id, types, kaP, &op) && histOutRecord(oP, op.buf, op.len);
+
+    free(op.buf);
+    if (ok == false)
+    {
+      COR_E("corDB: the history of '%s' written anew: the types of an entity could not be written", oP->pP->tenant);
+      return false;
+    }
   }
 
   return true;
@@ -3659,7 +3675,6 @@ void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
   {
     COR_E("corDB: out of memory for the history log of '%s' - a history record is NOT persistent", pP->tenant);
     __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
     __atomic_store_n(&pP->histFailed, true, __ATOMIC_RELEASE);
     pauseSet("out of memory for the history log of %s", tenantText(pP));
   }
@@ -3668,12 +3683,26 @@ void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
   else
   {
     __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
     __atomic_store_n(&pP->histFailed, true, __ATOMIC_RELEASE);
     pauseSet("the history log of %s could not take a record", tenantText(pP));
   }
 
   pthread_mutex_unlock(&pP->mutex);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbPersistHistPending -
+//
+void corDbPersistHistPending(CorDbPersist* pP)
+{
+  if (pP == NULL)
+    return;
+
+  pendingP   = pP;
+  pendingSeq = 0;                                      // none of its records is in the store's log
 }
 
 
@@ -3892,6 +3921,18 @@ CorDbKeep corDbPersistSyncWait(void)
 
   if ((fromSeq != 0) && (w.seq >= fromSeq))
     return CorDbNotSynced;
+
+  //
+  // Its history: appended by this thread or by another one that drained it (corDbHistoryDrain) - so what tells is the
+  // log's state, not what this thread saw. With --dbSync request, a failed sync is waited out (syncWait)
+  //
+  if (__atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE) == true)
+  {
+    if (__atomic_load_n(&pP->failedFromHistSeq, __ATOMIC_ACQUIRE) == 0)
+      return CorDbNotLogged;
+    if (syncMode != SyncRequest)
+      return CorDbNotSynced;
+  }
 
   if (syncMode != SyncRequest)
     return CorDbKept;

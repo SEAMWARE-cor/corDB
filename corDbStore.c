@@ -344,6 +344,28 @@ CorDbStore* corDbStoreWrite(Tenant* tenantP)
 
 // -----------------------------------------------------------------------------
 //
+// corDbStoreKeep - after a write, its locks released: what the broker answers for it
+//
+// A write the store took but could not keep is not answered as a success: the operation has
+// returned by now, so the answer is replaced (corRestProblemLate) - outside a request (a load, a
+// flush of subscription counters) the error is logged and that is all
+//
+void corDbStoreKeep(void)
+{
+  CorDbKeep keep = corDbPersistSyncWait();             // the wait: --dbSync request only, and only after a write
+
+  if (keep == CorDbNotLogged)
+    corRestProblemLate(503, "https://coraine.readthedocs.io/errors/PersistenceUnavailable", "Persistence Unavailable",
+                       "the write is in the broker's memory but not in its log (corDB --dbDir) - writes are paused until the log can be written again, and the write is kept if it can; the broker's log says why");
+  else if (keep == CorDbNotSynced)
+    corRestProblemLate(503, "https://coraine.readthedocs.io/errors/PersistenceUnavailable", "Persistence Unavailable",
+                       "a sync of the log to the disk failed, for this write's record or one before it (corDB --dbDir) - the write is in the broker's memory, kept if the broker repairs its log; the broker's log says why");
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbStoreUnlock - the cleanup handler behind COR_DB_READ / COR_DB_WRITE
 //
 // Called by the compiler on every exit from the scope that declared the lock,
@@ -356,22 +378,10 @@ void corDbStoreUnlock(CorDbStore** storePP)
   {
     pthread_rwlock_unlock(&(*storePP)->lock);
 
-    if (__atomic_load_n(&(*storePP)->histQHead, __ATOMIC_ACQUIRE) != NULL)
+    if (corDbHistoryPending(*storePP) == true)
       corDbHistoryDrain(*storePP);                   // the history this write enqueued - before the answer, so a read sees it
 
-    //
-    // A write the store took but could not keep is not answered as a success: the operation has
-    // returned by now, so the answer is replaced (corRestProblemLate) - outside a request (a load, a
-    // flush of subscription counters) the error is logged and that is all
-    //
-    CorDbKeep keep = corDbPersistSyncWait();           // the wait: --dbSync request only, and only after a write
-
-    if (keep == CorDbNotLogged)
-      corRestProblemLate(503, "https://coraine.readthedocs.io/errors/PersistenceUnavailable", "Persistence Unavailable",
-                         "the write is in the broker's memory but not in its log (corDB --dbDir) - writes are paused until the log can be written again, and the write is kept if it can; the broker's log says why");
-    else if (keep == CorDbNotSynced)
-      corRestProblemLate(503, "https://coraine.readthedocs.io/errors/PersistenceUnavailable", "Persistence Unavailable",
-                         "a sync of the log to the disk failed, for this write's record or one before it (corDB --dbDir) - the write is in the broker's memory, kept if the broker repairs its log; the broker's log says why");
+    corDbStoreKeep();
   }
 }
 

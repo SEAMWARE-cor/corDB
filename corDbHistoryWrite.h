@@ -42,6 +42,37 @@ extern void corDbHistoryDrain(CorDbStore* storeP);
 
 // -----------------------------------------------------------------------------
 //
+// corDbHistoryPending - is there history queued, or taken by a drain that is not through with it?
+//
+// A write whose history another thread's drain took waits for that one (corDbHistoryDrain): until it is through, the
+// write's history is neither in the index nor in the log.
+//
+static inline bool corDbHistoryPending(CorDbStore* storeP)
+{
+  return (__atomic_load_n(&storeP->histQHead, __ATOMIC_ACQUIRE) != NULL) || __atomic_load_n(&storeP->histDraining, __ATOMIC_ACQUIRE);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbHistoryLock - a tenant's history for the temporal API: what is queued applied, its mutex taken - to be given
+// back with pthread_mutex_unlock(&storeP->histMutex). NULL: the tenant has no history (not taken)
+//
+extern CorDbStore* corDbHistoryLock(Tenant* tenantP);
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbHistoryTypeOf - an entity's type as the history carries it: the name, or the names joined by '\n'; NULL: none
+//
+extern const char* corDbHistoryTypeOf(CorNode* entityP);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // CorDbHistPre - an entity's history records, encoded BEFORE the write lock
 //
 // Create and replace have their entity (the clone) before the lock: its records are encoded then, and
@@ -56,9 +87,10 @@ typedef struct CorDbHistPre
   CorBinBuffer      event;                           // the entity-level record (created / replaced), encoded
   const char*       entityOp;
   uint64_t          atNs;
+  bool              failed;                          // out of memory: an instance is missing in recV
 } CorDbHistPre;
 
-#define COR_DB_HIST_PRE(name)  CorDbHistPre name __attribute__((cleanup(corDbHistoryPreFree))) = { NULL, 0, 0, { NULL, 0, 0 }, NULL, 0 }
+#define COR_DB_HIST_PRE(name)  CorDbHistPre name __attribute__((cleanup(corDbHistoryPreFree))) = { NULL, 0, 0, { NULL, 0, 0 }, NULL, 0, false }
 
 extern void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entityOp, CorAlloc* kaP);
 extern void corDbHistoryPreFree(CorDbHistPre* preP);
