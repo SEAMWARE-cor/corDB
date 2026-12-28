@@ -45,7 +45,7 @@ static int entityCopy(Tenant* tenantP, const char* entityId, const char* attrNam
   else
     *entityPP = corDbEntityCopyOneAttr(corRest.kallocP, storeEntityP, attrName, createdAtP);
 
-  return DB_OK;
+  return (*entityPP != NULL) ? DB_OK : DB_ERR;         // NULL: out of memory
 }
 
 

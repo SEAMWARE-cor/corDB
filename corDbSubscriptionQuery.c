@@ -51,6 +51,9 @@ int corDbSubscriptionQuery(Tenant* tenantP, int limit, int offset, CorNode** arr
       break;
 
     CorNode* cloneP = corTreeClone(corRest.kallocP, sP);
+    if (cloneP == NULL)
+      return DB_ERR;                                   // out of memory
+
     corTreeChildAdd(resultArray, cloneP);
     added++;
     ix++;

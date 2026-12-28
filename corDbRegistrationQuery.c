@@ -50,6 +50,9 @@ int corDbRegistrationQuery(Tenant* tenantP, int limit, int offset, CorNode** arr
       break;
 
     CorNode* cloneP = corTreeClone(corRest.kallocP, rP);
+    if (cloneP == NULL)
+      return DB_ERR;                                   // out of memory
+
     corTreeChildAdd(resultArray, cloneP);
     added++;
     ix++;
