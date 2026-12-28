@@ -986,6 +986,135 @@ COR_TEST(theLastObservation)
 
 
 
+// -----------------------------------------------------------------------------
+//
+// History from another store (historyImport): the instances with the ids and the times they had
+//
+static TroeEvent* imported(TroeEvent* nextP, TroeOp op, const char* attrName, const char* datasetId, const char* instanceId, uint64_t modifiedNs, uint64_t createdNs, CorNode* snapshotP)
+{
+  TroeEvent* evP = (TroeEvent*) corAlloc(corRest.kallocP, sizeof(TroeEvent));
+
+  memset(evP, 0, sizeof(TroeEvent));
+  evP->op           = op;
+  evP->tenantP      = &tenant0;
+  evP->entityId     = "urn:i:1";
+  evP->entityType   = "Room";
+  evP->attrName     = attrName;
+  evP->datasetId    = datasetId;
+  evP->instanceId   = instanceId;
+  evP->modifiedAtNs = modifiedNs;
+  evP->createdAtNs  = createdNs;
+  evP->attrSnapshot = (attrName != NULL) ? snapshotP : NULL;
+  evP->next         = nextP;
+  if (attrName == NULL)
+    evP->entitySnapshot = snapshotP;
+
+  return evP;
+}
+
+static void imports(void* argP)
+{
+  const uint64_t s      = 1000000000ULL;
+  TroeQueryFilter filter = filterNew();
+
+  request();
+  COR_CHECK_INT(troe.historyImport(NULL, 0), TROE_OK);
+
+  TroeEvent* eventP = NULL;                              // from the last to the first
+
+  eventP = imported(eventP, TroeOpEntityDeleted,  NULL,  NULL,       NULL,          900 * s, 0, NULL);
+  eventP = imported(eventP, TroeOpAttrDeleted,    "lang", NULL,      "urn:in:7",    800 * s, 0, json("{'@none':{}}"));
+  eventP = imported(eventP, TroeOpAttrDeleted,    "none", NULL,      "urn:in:6",    800 * s, 0, json("{'@none':{}}"));
+  eventP = imported(eventP, TroeOpAttrDeleted,    "p",   "urn:ds:1", "urn:in:5",    800 * s, 0, json("{'urn:ds:1':{'type':'Property'}}"));
+  eventP = imported(eventP, TroeOpEntityReplaced, NULL,  NULL,       NULL,          700 * s, 0, json("{'type':['Room','Hall']}"));
+  eventP = imported(eventP, TroeOpAttrCreated,    "lang", "",        "",            650 * s, 0, json("{'@none':{'type':'LanguageProperty','value':{'en':'x'}}}"));
+  eventP = imported(eventP, TroeOpAttrModified,   "p",   "urn:ds:1", "urn:in:3",    600 * s, 500 * s, json("{'@none':{'type':'Property','value':'no'},'urn:ds:1':{'type':'Property','value':3}}"));
+  eventP = imported(eventP, TroeOpAttrModified,   "p",   "urn:ds:2", "urn:in:2",    600 * s, 500 * s, json("{'x':{'type':'Property','value':2}}"));
+  eventP = imported(eventP, TroeOpAttrCreated,    "p",   NULL,       "urn:in:1",    500 * s, 0, json("{'@none':{'type':'Property','value':1,'instanceId':'urn:other'}}"));
+  eventP = imported(eventP, TroeOpEntityCreated,  NULL,  NULL,       NULL,          500 * s, 0, json("{'type':'Room'}"));
+  COR_CHECK_INT(troe.historyImport(eventP, 10), TROE_OK);
+
+  CorNode* entityP = retrieve("urn:i:1", &filter, TROE_OK);
+
+  COR_CHECK_STR(text(corTreeLookup(entityP, "type")), "[\"Room\",\"Hall\"]");
+  COR_CHECK_STR(corTreeLookup(entityP, "createdAt")->value.s, "1970-01-01T00:08:20Z");
+  COR_CHECK_STR(corTreeLookup(entityP, "deletedAt")->value.s, "1970-01-01T00:15:00Z");
+  COR_CHECK_STR(values(entityP, "p"), "1 3 \"urn:ngsi-ld:null\" 2");
+  COR_CHECK_STR(instanceIdOf(entityP, "p", 0), "urn:in:1");
+  COR_CHECK_STR(instanceIdOf(entityP, "p", 1), "urn:in:3");
+  COR_CHECK_STR(corTreeLookup(corTreeLookup(entityP, "p")->value.head->next, "createdAt")->value.s, "1970-01-01T00:08:20Z");
+  COR_CHECK_STR(corTreeLookup(corTreeLookup(entityP, "lang")->value.tail, "type")->value.s, "LanguageProperty");     // the attribute's (§ 5.3.2.5)
+  COR_CHECK_STR(corTreeLookup(corTreeLookup(entityP, "none")->value.tail, "type")->value.s, "Property");
+
+  // Again: refused whole
+  COR_CHECK_INT(troe.historyImport(eventP, 10), TROE_ERR);
+  COR_CHECK(logHas("is there already"));
+  COR_CHECK_STR(values(retrieve("urn:i:1", &filter, TROE_OK), "p"), "1 3 \"urn:ngsi-ld:null\" 2");
+
+  // What is none
+  COR_CHECK_INT(troe.historyImport(imported(NULL, TroeOpAttrCreated, "p", NULL, "urn:in:9", 5, 0, NULL), 1), TROE_ERR);
+  COR_CHECK_INT(troe.historyImport(imported(NULL, TroeOpAttrCreated, "p", NULL, "urn:in:9", 5, 0, json("{'@none':7}")), 1), TROE_ERR);
+  COR_CHECK_INT(troe.historyImport(imported(NULL, TroeOpAttrCreated, "p", NULL, "urn:in:9", 5, 0, json("{}")), 1), TROE_ERR);
+  eventP = imported(NULL, TroeOpAttrCreated, NULL, NULL, "urn:in:9", 5, 0, NULL);
+  COR_CHECK_INT(troe.historyImport(eventP, 1), TROE_ERR);
+  eventP->entityId = NULL;
+  COR_CHECK_INT(troe.historyImport(eventP, 1), TROE_ERR);
+
+  histDumpTo((void*) dbPath("before"));
+}
+
+COR_TEST(historyFromAnotherStore)
+{
+  troeNew();
+  COR_CHECK_INT(dbRun(DbCrash, imports, NULL), DbRanOk);
+  COR_CHECK_INT(dbRun(DbCrash, histDumpTo, (void*) dbPath("after")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before")));
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// Entities that were there before their history was: their attributes' instances have no 'created' event. Types that came to
+// one without an attribute are there when the history is written anew
+//
+static void withoutHistory(void* argP)
+{
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:old','type':'T','p':{'type':'Property','value':1}}"), DB_OK);
+}
+
+static void withHistory(void* argP)
+{
+  request();
+  LdMergeReport report;
+  memset(&report, 0, sizeof(report));
+  COR_CHECK_INT(db.entityAttrsSet(&tenant0, "urn:old", entity("{'p':{'type':'Property','value':2}}"), true, requestTime, &report), DB_OK);
+  COR_CHECK_INT(troe.entityTemporalAttrsAdd(&tenant0, "urn:old", json("{'type':['T','Late']}")), TROE_OK);
+
+  TroeQueryFilter filter = filterNew();
+  CorNode*        entityP = retrieve("urn:old", &filter, TROE_OK);
+
+  COR_CHECK_STR(text(corTreeLookup(entityP, "type")), "[\"T\",\"Late\"]");
+  COR_CHECK_STR(values(entityP, "p"), "2");
+
+  if (argP != NULL)
+    ((void (*)(void*)) argP)(NULL);
+  histDumpTo((void*) dbPath("before"));
+}
+
+COR_TEST(anEntityOlderThanItsHistory)
+{
+  troeNew();
+  corDbHistoryOn = false;
+  COR_CHECK_INT(dbRun(DbClose, withoutHistory, NULL), DbRanOk);
+  corDbHistoryOn = true;
+  COR_CHECK_INT(dbRun(DbCrash, withHistory, NULL), DbRanOk);
+  COR_CHECK_INT(dbRun(DbCrash, histDumpTo, (void*) dbPath("after")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before")));
+}
+
+
+
 #if defined(__linux__)
 // -----------------------------------------------------------------------------
 //
@@ -1058,6 +1187,22 @@ static void noRoom(void* argP)
   COR_CHECK_INT(corRest.out.lateStatus, 0);
   COR_CHECK(ids(queryTree(&filter)) != NULL);
   histDumpTo((void*) dbPath("before"));
+}
+
+static void repaired(void* argP)
+{
+  noRoom(NULL);
+}
+
+COR_TEST(theHistoryWrittenAnew)
+{
+  troeNew();
+  corDbHistoryOn = false;
+  COR_CHECK_INT(dbRun(DbClose, withoutHistory, NULL), DbRanOk);
+  corDbHistoryOn = true;
+  COR_CHECK_INT(dbRun(DbCrash, withHistory, (void*) repaired), DbRanOk);
+  COR_CHECK_INT(dbRun(DbCrash, histDumpTo, (void*) dbPath("after")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before")));
 }
 
 COR_TEST(noRoomForTheHistory)
