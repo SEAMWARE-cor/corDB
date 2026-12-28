@@ -675,7 +675,7 @@ int entityPut(Tenant* tP, const char* fmt, ...)
 //
 // membersSorted - a copy with the members by name, 'levels' deep: JSON gives their order no meaning
 //
-static CorNode* membersSorted(CorNode* nodeP, int levels)
+CorNode* membersSorted(CorNode* nodeP, int levels)
 {
   if ((levels == 0) || (nodeP->type != CorObject))
     return nodeP;

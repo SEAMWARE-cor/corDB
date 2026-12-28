@@ -85,6 +85,7 @@ extern void        request(void);                        // begins one; what the
 extern CorNode*    json(const char* fmt, ...) __attribute__((format(printf, 1, 2)));       // parsed, with '\'' for '"'
 extern CorNode*    entity(const char* fmt, ...) __attribute__((format(printf, 1, 2)));     // ... an entity in the store's form
 extern const char* text(CorNode* nodeP);                 // JSON - of the request's memory
+extern CorNode*    membersSorted(CorNode* nodeP, int levels);   // a copy with the members by name, so many levels deep
 extern int         entityPut(Tenant* tP, const char* fmt, ...) __attribute__((format(printf, 2, 3)));  // a request that creates it
 
 
