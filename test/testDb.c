@@ -213,7 +213,13 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
     failedHere = 0;
 
     if (dbInitHere() == false)
+    {
+      fflush(stdout);
+#ifdef COR_TEST_COVERAGE
+      __gcov_dump();
+#endif
       _exit(1);
+    }
 
     *startedP = 1;
     if (func != NULL)
@@ -910,8 +916,10 @@ static const char* attrRandom(void)
   if (rnd(4) == 0)                                       // a value that several entities have
     v = rnd(6);
 
-  switch (rnd(10))
+  switch (rnd(12))
   {
+  case 10: len = snprintf(out, 400, (v % 2) ? "{'type':'Property','value':'2026-01-01T00:00:%02dZ'" : "{'type':'Property','value':'10:00:%02d'", v % 60);  break;
+  case 11: len = snprintf(out, 400, (v % 2) ? "{'type':'TemporalProperty','dateTimeValue':'2026-01-01T00:00:%02dZ'" : "{'type':'TemporalProperty','timeValue':'10:00:%02d'", v % 60);  break;
   case 7:  len = snprintf(out, 400, "{'type':'Property','value':[%d,'s%d',%s,%d.5,%d]", v, v, (v % 2) ? "true" : "false", v, v);  break;
   case 8:  len = snprintf(out, 400, "{'type':'Property','value':%s", (v % 2) ? "true" : "false");                                break;
   case 9:  len = snprintf(out, 400, "{'type':'Property','value':-%d.5", v);                                                     break;
@@ -921,7 +929,7 @@ static const char* attrRandom(void)
   case 3:  len = snprintf(out, 400, "{'type':'GeoProperty','value':{'type':'Point','coordinates':[%d.5,%d]}", v % 90, v % 80);   break;
   case 4:  len = snprintf(out, 400, "{'type':'LanguageProperty','languageMap':{'en':'l%d','es':'m'}", v);                        break;
   case 5:  len = snprintf(out, 400, "{'type':'Property','value':{'a':[%d,null,true],'b':{'c':%d.25}}", v, v);                    break;
-  default: len = snprintf(out, 400, "{'type':'Property','value':%d,'unit':{'type':'Property','value':'u%d'}", v, v % 3);         break;
+  default: len = snprintf(out, 400, "{'type':'Property','value':%d,'urn:unit':{'type':'Property','value':'u%d'}", v, v % 3);         break;
   }
 
   if (rnd(4) == 0)
@@ -936,18 +944,18 @@ static CorNode* entityRandom(int id)
   if (rnd(10) == 0)
     return entity("{'id':'urn:E:%d','type':'Room'}", id);
   if (rnd(3) == 0)
-    return entity("{'id':'urn:E:%d','type':['Room','Office'],'scope':'/a/b','temp':%s,'level':%s}", id, attrRandom(), attrRandom());
+    return entity("{'id':'urn:E:%d','type':['Room','Office'],'scope':'/a/b','urn:temp':%s,'urn:level':%s}", id, attrRandom(), attrRandom());
 
-  return entity("{'id':'urn:E:%d','type':'%s','temp':%s,'urn:x:%u':%s}", id, (rnd(2) == 0) ? "Room" : "Floor", attrRandom(), rnd(4), attrRandom());
+  return entity("{'id':'urn:E:%d','type':'%s','urn:temp':%s,'urn:x:%u':%s}", id, (rnd(2) == 0) ? "Room" : "Floor", attrRandom(), rnd(4), attrRandom());
 }
 
 static CorNode* fragmentRandom(int id)
 {
   switch (rnd(5))
   {
-  case 0:  return entity("{'id':'urn:E:%d','temp':'urn:ngsi-ld:null'}", id);
-  case 1:  return entity("{'id':'urn:E:%d','type':'Office','level':%s}", id, attrRandom());
-  case 2:  return entity("{'id':'urn:E:%d','scope':['/a','/c'],'temp':%s}", id, attrRandom());
+  case 0:  return entity("{'id':'urn:E:%d','urn:temp':'urn:ngsi-ld:null'}", id);
+  case 1:  return entity("{'id':'urn:E:%d','type':'Office','urn:level':%s}", id, attrRandom());
+  case 2:  return entity("{'id':'urn:E:%d','scope':['/a','/c'],'urn:temp':%s}", id, attrRandom());
   default: return entity("{'id':'urn:E:%d','urn:x:%u':%s}", id, rnd(4), attrRandom());
   }
 }
@@ -1038,7 +1046,7 @@ void randomWrite(Tenant* tP)
   }
   case 3: case 4:  merged(tP, id);                                                                                              break;
   case 5: case 6:
-    db.entityAttrsSet(tP, idText("E", id), entity("{'temp':%s,'urn:x:1':%s}", attrRandom(), attrRandom()), rnd(2) == 0, corRest.requestStartTime, &report);
+    db.entityAttrsSet(tP, idText("E", id), entity("{'urn:temp':%s,'urn:x:1':%s}", attrRandom(), attrRandom()), rnd(2) == 0, corRest.requestStartTime, &report);
     break;
   case 7:  { CorNode* oldP = NULL; db.entityReplace(tP, idText("E", id), entityRandom(id), &oldP); break; }
   case 8:  db.entityDelete(tP, idText("E", id));                                                                                break;

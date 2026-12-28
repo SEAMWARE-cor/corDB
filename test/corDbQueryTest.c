@@ -32,6 +32,7 @@
 #include "corDB/corDbGlobals.h"                          // corDbIndexesOption
 #include "corDB/corDbIndex.h"                            // corDbIndexLookup
 #include "corDB/corDbStore.h"                            // corDbStoreOf
+#include "corDB/test/mocks.h"                            // mallocMock
 #include "corDB/test/testDb.h"                           // dbDirNew, dbInitHere, randomWrite
 
 
@@ -92,13 +93,13 @@ static CorNode* all(Tenant* tP)
 //
 static char* termRandom(void)
 {
-  static const char* attrV[] = { "temp", "temp", "level", "urn:x:0", "urn:x:1", "urn:x:2", "nothing" };
+  static const char* attrV[] = { "urn:temp", "urn:temp", "urn:level", "urn:x:0", "urn:x:1", "urn:x:2", "nothing" };
   static const char* opV[]   = { "==", "==", "!=", "<", "<=", ">", ">=" };
   const char*        attr    = attrV[rnd(7)];
   const char*        op      = opV[rnd(7)];
   int                v       = (rnd(2) == 0) ? rnd(6) : rnd(1000);
 
-  switch (rnd(18))
+  switch (rnd(20))
   {
   case 0: case 1: case 2:  return fmtOf("%s%s%d", attr, op, v);
   case 3:                  return fmtOf("%s%s-%d.5", attr, op, v);
@@ -106,12 +107,13 @@ static char* termRandom(void)
   case 6:                  return fmtOf("%s%s%s", attr, (rnd(2) == 0) ? "==" : "!=", (v % 2) ? "true" : "false");
   case 7:                  return fmtOf("%s==%d..%d", attr, v, v + rnd(300));
   case 8:                  return fmtOf("%s%s%d,\"s%d\",true,\"urn:E:%d\"", attr, (rnd(3) == 0) ? "!=" : "==", v, v, v);
+  case 18:                 return fmtOf("%s==\"2026-01-01T00:00:%02dZ\",\"10:00:%02d\",2026-01-01T00:00:%02dZ", attr, v % 60, (v + 1) % 60, (v + 2) % 60);
   case 9:                  return fmtOf("%s%s\"urn:E:%d\"", attr, op, v);
   case 10:                 return fmtOf("%s", attr);
   case 11:                 return fmtOf("!%s", attr);
   case 12:                 return fmtOf("%s~=\"s.*%d\"", attr, v % 10);
-  case 13:                 return fmtOf("temp.unit==\"u%d\"", v % 3);
-  case 14:                 return fmtOf("temp[b.c]>%d", v);
+  case 13:                 return fmtOf("urn:temp.urn:unit==\"u%d\"", v % 3);
+  case 14:                 return fmtOf("urn:temp[b.c]>%d", v);
   case 15:                 return fmtOf("%s%s2026-01-01T00:00:%02dZ", attr, op, v % 60);
   case 16:                 return fmtOf("%s%s\"2026-01-01T00:00:%02dZ\"", (rnd(2) == 0) ? "modifiedAt" : "createdAt", op, v % 60);
   default:                 return fmtOf("%s%s\"10:00:%02d\"", attr, op, v % 60);
@@ -181,18 +183,18 @@ static const char* filterRandom(DbQueryFilter* fP)
     fP->geoRel      = ldGeoRelParse((rnd(2) == 0) ? "near;maxDistance==3000000" : "near;minDistance==2000000", corRest.kallocP);
     fP->geometry    = "Point";
     fP->coordinates = "[20,20]";
-    fP->geoproperty = (rnd(2) == 0) ? "temp" : "urn:x:1";
+    fP->geoproperty = (rnd(2) == 0) ? "urn:temp" : "urn:x:1";
     moreText        = " near";
     break;
   case 4:
     fP->geoRel      = ldGeoRelParse("within", corRest.kallocP);
     fP->geometry    = "Polygon";
     fP->coordinates = "[[[0,0],[60,0],[60,60],[0,60],[0,0]]]";
-    fP->geoproperty = "temp";
+    fP->geoproperty = "urn:temp";
     moreText        = " within";
     break;
   case 5:
-    fP->distGeoproperty = "temp";
+    fP->distGeoproperty = "urn:temp";
     fP->distFrom        = "[1,2]";
     fP->distDesc        = rnd(2) == 0;
     moreText            = " by distance";
@@ -450,7 +452,7 @@ static bool orderCheck(Tenant* tP)
 
 COR_TEST(asAWalkOfTheStore)
 {
-  const char* declaredV[] = { "", "temp", "temp level", "level urn:x:1 temp:Room" };
+  const char* declaredV[] = { "", "urn:temp", "urn:temp urn:level", "urn:level urn:x:1 urn:temp:Room" };
 
   dbDirNew();
   if (!COR_CHECK(dbInitHere()))
@@ -505,3 +507,129 @@ COR_TEST(asAWalkOfTheStore)
     COR_CHECK(queryCheck(tP));
   }
 }
+
+
+
+#if defined(__linux__)
+// -----------------------------------------------------------------------------
+//
+// No memory for an index: a write is done all the same, and the next query has the right answer - or a query says that it has
+// none
+//
+static __thread int refuseIn = 0;                        // the so-manyeth allocation from here is refused; 0: none
+
+static bool refusedNow(void)
+{
+  return (refuseIn > 0) && (--refuseIn == 0);
+}
+
+static void* mallocRefused(size_t size)            { return refusedNow() ? NULL : __real_malloc(size);     }
+static void* callocRefused(size_t n, size_t size)  { return refusedNow() ? NULL : __real_calloc(n, size);  }
+static void* reallocRefused(void* p, size_t size)  { return refusedNow() ? NULL : __real_realloc(p, size); }
+
+static char* valueRandom(void)
+{
+  return (rnd(3) == 0) ? fmtOf("[%u,%u,'s%u',true]", rnd(6), rnd(1000), rnd(6)) : ((rnd(2) == 0) ? fmtOf("%u", rnd(6)) : fmtOf("'s%u'", rnd(6)));
+}
+
+static CorNode* entityFor(int id)
+{
+  static const char* typeV[] = { "'Room'", "'Office'", "['Room','Office']", "'T%u'" };
+  char*              type    = fmtOf(typeV[rnd(4)], rnd(200));
+
+  return entity("{'id':'urn:E:%d','type':%s,'%s':{'type':'Property','value':%s}}", id, type, (rnd(3) == 0) ? "urn:level" : "urn:temp", valueRandom());
+}
+
+static void writeWithNoMemory(Tenant* tP)
+{
+  int           id     = rnd(randomIds);
+  LdMergeReport report = { NULL };
+  CorNode*      oldP   = NULL;
+  int           resultV[8];
+
+  request();
+  CorNode* eP  = entityFor(id);
+  CorNode* fP  = entity("{'%s':{'type':'Property','value':%s}}", (rnd(3) == 0) ? "urn:level" : "urn:temp", valueRandom());
+  CorNode* bP  = corTreeArray(corRest.kallocP, NULL);
+  char*    idP = fmtOf("urn:E:%d", id);
+  int      op  = rnd(6);
+  for (int ix = 0; ix < 6; ix++)
+    corTreeChildAdd(bP, entityFor((id + ix) % randomIds));
+  corAlloc(corRest.kallocP, 60000);
+
+  refuseIn = 1 + rnd(30);
+  switch (op)
+  {
+  case 0:  db.entityCreate(tP, idP, eP);                                                 break;
+  case 1:  db.entityReplace(tP, idP, eP, &oldP);                                         break;
+  case 2:  db.entityAttrsSet(tP, idP, fP, true, corRest.requestStartTime, &report);      break;
+  case 3:  db.entityDelete(tP, idP);                                                     break;
+  case 4:  db.entityBulkUpdate(tP, bP, resultV);                                         break;
+  default: db.entityBulkCreate(tP, bP, resultV);                                         break;
+  }
+  refuseIn = 0;
+}
+
+static bool queryWithNoMemory(Tenant* tP)
+{
+  DbQueryFilter filter;
+  CorNode*      arrayP = NULL;
+
+  request();
+  filterRandom(&filter);
+  filter.unpaged = true;
+  filter.count   = true;
+
+  refuseIn = 1 + rnd(12);
+  int r = db.entityQuery(tP, &filter, &arrayP);
+  refuseIn = 0;
+  if (r != DB_OK)
+    return true;
+
+  int      n     = filter.totalCount;
+  CorNode* againP = NULL;
+
+  filter.budgetHit = false;
+  return COR_CHECK_INT(db.entityQuery(tP, &filter, &againP), DB_OK) && COR_CHECK_INT(filter.totalCount, n) && COR_CHECK_STR(text(arrayP), text(againP));
+}
+
+COR_TEST(noMemoryForAnIndex)
+{
+  dbDirNew();
+  if (!COR_CHECK(dbInitHere()))
+    return;
+
+  mallocMock  = mallocRefused;
+  callocMock  = callocRefused;
+  reallocMock = reallocRefused;
+
+  for (int seed = 1; seed <= 4; seed++)
+  {
+    Tenant*  tP = tenantGetOrCreate(fmtOf("t%d", seed));
+    CorNode* declP;
+    char     error[256];
+    char     id[2][20];
+
+    rndSeed(seed);
+    beforeN   = 0;
+    randomIds = 40;
+    request();
+    COR_CHECK_INT(db.indexAdd("urn:temp", NULL, tP->name, &declP, error, sizeof(error)), DB_OK);
+    snprintf(id[0], sizeof(id[0]), "%s", idOf(declP));
+    COR_CHECK_INT(db.indexAdd("urn:level", "Room", tP->name, &declP, error, sizeof(error)), DB_OK);
+    snprintf(id[1], sizeof(id[1]), "%s", idOf(declP));
+
+    for (int ix = 0; ix < 3000 / testStep(); ix++)
+    {
+      writeWithNoMemory(tP);
+      if ((orderCheck(tP) == false) || (queryWithNoMemory(tP) == false) || (queryCheck(tP) == false) || (queryCheck(tP) == false))
+      {
+        printf("  seed %d, step %d\n", seed, ix);
+        return;
+      }
+    }
+    for (int ix = 0; ix < 2; ix++)
+      COR_CHECK_INT(db.indexDelete(id[ix], error, sizeof(error)), DB_OK);
+  }
+}
+#endif  // __linux__
