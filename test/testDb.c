@@ -470,7 +470,7 @@ int dirCount(const char* path, const char* prefix)
 
   for (struct dirent* eP = readdir(dirP); eP != NULL; eP = readdir(dirP))
   {
-    if ((eP->d_name[0] != '.') && (strncmp(eP->d_name, prefix, strlen(prefix)) == 0))
+    if (((eP->d_name[0] != '.') || (prefix[0] == '.')) && (strncmp(eP->d_name, prefix, strlen(prefix)) == 0))
       ++n;
   }
   closedir(dirP);

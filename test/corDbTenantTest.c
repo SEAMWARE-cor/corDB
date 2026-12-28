@@ -249,4 +249,259 @@ COR_TEST(droppedBeforeItsSync)
   corDbSync = "request";
   COR_CHECK_INT(dbRun(DbCrash, writtenThenDropped, NULL), DbRanOk);
 }
+
+
+
+// -----------------------------------------------------------------------------
+//
+// A drop that cannot delete, or not rename: the tenant is gone all the same, and at the next start the files are
+//
+static int renameFails(const char* from, const char* to)
+{
+  if (strstr(to, "/.dropped-") != NULL)
+  {
+    errno = EACCES;
+    return -1;
+  }
+  return __real_rename(from, to);
+}
+
+static void dropThatFails(void* arg)
+{
+  Tenant* tP = tenantGetOrCreate("office");
+
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+  unlinkMock = unlinkSeen;
+  failing    = 1;
+  COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+  COR_CHECK(logHas("log-000000.cor' not deleted: Permission denied"));
+  COR_CHECK(logHas("not deleted: Directory not empty"));
+  COR_CHECK_INT(dirCount(dbDir, "office"), 0);
+
+  // Used again, and dropped again: what the first drop left is deleted by the second
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:2','type':'Room'}"), DB_OK);
+  COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+  COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 0);
+
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:3','type':'Room'}"), DB_OK);
+  renameMock = renameFails;
+  COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+  COR_CHECK(logHas("renaming its directory"));
+  COR_CHECK_INT(dirCount(dbDir, "office"), 0);
+
+  renameMock = __real_rename;
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:4','type':'Room'}"), DB_OK);
+  failing = 1;
+  COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+  COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 1);
+}
+
+COR_TEST(aDropThatCannotDelete)
+{
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbClose, dropThatFails, NULL), DbRanOk);
+  COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 1);
+  COR_CHECK_INT(dbRun(DbCrash, officeNow, (void*) dbPath("is")), DbRanOk);
+  COR_CHECK_STR(fileRead(dbPath("is"), NULL), "");
+  COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 0);
+
+  mkdir(dbPath("db/.dropped-lab"), 0700);                // one that stays
+  mkdir(dbPath("db/.dropped-lab/there"), 0700);
+  COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRanOk);
+  COR_CHECK(logHas("of a dropped tenant, not deleted"));
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// The names: every one has its own directory, whatever is in it, and is found again
+//
+static const char* nameV[] = { "office", "a-b", "a_b", "a.b", ".hidden", "lost+found", "caf\303\251", "a%5fb", "x y" };
+
+enum { Names = sizeof(nameV) / sizeof(nameV[0]) };
+
+static void namesPut(void* arg)
+{
+  for (int ix = 0; ix < Names; ix++)
+    COR_CHECK_INT(entityPut(tenantGetOrCreate(nameV[ix]), "{'id':'urn:E:%d','type':'Room'}", ix), DB_OK);
+}
+
+static void namesThere(void* arg)
+{
+  extern Tenant* tenantList;
+  int            tenants = 0;
+
+  for (Tenant* tP = tenantList; tP != NULL; tP = tP->next)
+    ++tenants;
+  COR_CHECK_INT(tenants, Names + 1);                     // all found at the start - and 'lab', reserved below
+
+  for (int ix = 0; ix < Names; ix++)
+  {
+    char* is = dbDump(tenantGetOrCreate(nameV[ix]));
+    if (!COR_CHECK((strstr(is, "urn:E:") != NULL) && (atoi(&strstr(is, "urn:E:")[6]) == ix)))
+      printf("  tenant '%s'\n", nameV[ix]);
+    free(is);
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// Reserved tenants: a directory apart from an ordinary tenant's
+//
+static void reservedPut(void* arg)
+{
+  COR_CHECK(tenantReserve("lab"));
+  Tenant* tP = tenantGetOrCreate("lab");
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:reserved','type':'Room'}"), DB_OK);
+}
+
+static void reservedThere(void* arg)
+{
+  COR_CHECK(tenantIsReserved("lab"));                    // its directory says so
+  char* is = dbDump(tenantGetOrCreate("lab"));
+  COR_CHECK(strstr(is, "urn:E:reserved") != NULL);
+  free(is);
+}
+
+static void ordinaryThere(void* arg)
+{
+  COR_CHECK(tenantIsReserved("lab") == false);           // an ordinary tenant's data wins
+  char* is = dbDump(tenantGetOrCreate("lab"));
+  COR_CHECK(strstr(is, "urn:E:ordinary") != NULL);
+  free(is);
+}
+
+static void ordinaryPut(void* arg)
+{
+  COR_CHECK_INT(entityPut(tenantGetOrCreate("lab"), "{'id':'urn:E:ordinary','type':'Room'}"), DB_OK);
+}
+
+COR_TEST(theNamesOfTenants)
+{
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbClose, reservedPut, NULL), DbRanOk);
+  COR_CHECK_INT(dirCount(dbDir, "_r-lab"), 1);
+  COR_CHECK_INT(dirCount(dbDir, "lab"), 0);
+  COR_CHECK_INT(dbRun(DbCrash, reservedThere, NULL), DbRanOk);
+
+  COR_CHECK_INT(dbRun(DbClose, namesPut, NULL), DbRanOk);
+  mkdir(dbPath("db/lost+found"), 0700);                  // not one of ours: the tenant of that name has another
+  mkdir(dbPath("db/bad%%zz"), 0700);
+  COR_CHECK_INT(dbRun(DbCrash, namesThere, NULL), DbRanOk);
+  COR_CHECK(logHas("lost+found' is not a tenant directory"));
+  COR_CHECK(logHas("bad%zz' is not a tenant directory"));
+}
+
+COR_TEST(reservedOrNot)
+{
+  // An ordinary tenant's directory, and the name reserved by an option
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbClose, ordinaryPut, NULL), DbRanOk);
+  COR_CHECK(tenantReserve("lab"));
+  COR_CHECK_INT(dbRun(DbClose, ordinaryThere, NULL), DbRanOk);
+  COR_CHECK(logHas("'lab' is not reserved"));
+
+  // Both directories
+  dirCopy(dbPath("db/lab"), dbPath("db/_r-lab"));
+  tenantUnreserve("lab");
+  COR_CHECK_INT(dbRun(DbClose, ordinaryThere, NULL), DbRanOk);
+  COR_CHECK(logHas("_r-lab' left alone - 'lab' is an ordinary tenant's too"));
+  COR_CHECK_INT(dirCount(dbDir, "_r-lab"), 1);
+
+  // More of them than can be reserved
+  for (int ix = 0; ix < TENANT_RESERVED_MAX; ix++)
+    COR_CHECK(tenantReserve(dbPath("n%d", ix) + strlen(testDir) + 1));
+  dirCopy(dbPath("db/lab"), dbPath("db/_r-other"));
+  COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRanOk);
+  COR_CHECK(logHas("the tenant 'other' could not be reserved - left alone"));
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// A snapshot being written while its tenant is dropped, or released
+//
+static bool release = false;
+
+static ssize_t writeHeld(int fd, const void* buf, size_t n)
+{
+  char link[64];
+  char path[600] = "";
+
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  ssize_t len = readlink(link, path, sizeof(path) - 1);
+  path[(len > 0) ? len : 0] = 0;
+
+  if ((strstr(path, "/office/snap-") != NULL) && (__atomic_exchange_n(&held, true, __ATOMIC_ACQ_REL) == false))
+  {
+    while (__atomic_load_n(&letGo, __ATOMIC_ACQUIRE) == false)
+      msSleep(1);
+  }
+
+  return __real_write(fd, buf, n);
+}
+
+static void* letItGo(void* arg)
+{
+  msSleep(60);
+  __atomic_store_n(&letGo, true, __ATOMIC_RELEASE);
+  return NULL;
+}
+
+static void whileASnapshot(void* path)
+{
+  Tenant*   tP  = tenantGetOrCreate("office");
+  int       len = 300 * 1024;
+  char*     big = malloc(len + 1);
+  pthread_t tid;
+
+  memset(big, 'x', len);
+  big[len]  = 0;
+  writeMock = writeHeld;
+  for (int ix = 0; (ix < 40) && (__atomic_load_n(&held, __ATOMIC_ACQUIRE) == false); ix++)
+  {
+    COR_CHECK_INT(entityPut(tP, "{'id':'urn:big:%d','type':'T','p':{'type':'Property','value':'%s'}}", ix, big), DB_OK);
+    msSleep(3);
+  }
+  free(big);
+  for (int ms = 0; (ms < 5000) && (__atomic_load_n(&held, __ATOMIC_ACQUIRE) == false); ms++)
+    msSleep(1);
+  COR_CHECK(held);
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:last','type':'T'}"), DB_OK);
+  if (release)
+    officeNow(path);
+  else
+    fileWrite(path, "", 0);
+
+  pthread_create(&tid, NULL, letItGo, NULL);
+  if (release)
+    COR_CHECK_INT(db.tenantRelease(tP), DB_OK);
+  else
+  {
+    COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+    COR_CHECK_INT(dirCount(dbDir, "office"), 0);
+    COR_CHECK_INT(db.tenantRelease(tP), DB_OK);
+  }
+  pthread_join(tid, NULL);
+  msSleep(50);
+}
+
+COR_TEST(whileASnapshotIsWritten)
+{
+  corDbSyncInterval  = 5;
+  corDbSnapshotEvery = 1;
+
+  for (int turn = 0; turn < 2; turn++)
+  {
+    release = (turn == 1);
+    dbDirNew();
+    COR_CHECK_INT(dbRun(DbCrash, whileASnapshot, (void*) dbPath("was")), DbRanOk);
+    COR_CHECK_INT(dbRun(DbCrash, officeNow, (void*) dbPath("is")), DbRanOk);
+    COR_CHECK(dumpsEqual(dbPath("is"), dbPath("was")));
+  }
+}
 #endif  // __linux__
