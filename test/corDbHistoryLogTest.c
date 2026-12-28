@@ -22,6 +22,7 @@
 #include "troe/TroeDriver.h"                             // TroeDriver
 
 #include "corDB/corDbGlobals.h"                          // corDbCompress
+#include "corDB/corDbHistory.h"                          // corDbHistoryOn
 #include "corDB/corDbPersist.h"                          // corDbPersistPaused
 
 #include "mocks.h"                                       // fdatasyncMock
@@ -233,9 +234,23 @@ static bool pausedUntil(bool wanted, int ms)
   return false;
 }
 
+static void withoutHistory(void* argP)
+{
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:old','type':'T','p':{'type':'Property','value':1}}"), DB_OK);
+}
+
 static void repairedLife(void* argP)
 {
+  LdMergeReport report = { NULL };
+
   someHistory(20);
+
+  // An entity older than the history has no 'created' event there: a type added with no attribute is a record of its own
+  request();
+  COR_CHECK_INT(db.entityAttrsSet(&tenant0, "urn:old", entity("{'p':{'type':'Property','value':3}}"), true, corRest.requestStartTime, &report), DB_OK);
+  request();
+  COR_CHECK_INT(troe.entityTemporalAttrsAdd(&tenant0, "urn:old", json("{'type':['T','Late']}")), TROE_OK);
+
   mocksOn();
   copying = (step == StepNone);
   request();
@@ -272,6 +287,9 @@ static void historyAnew(int ix)
   logNew();
   step = (Step) ix;
 
+  corDbHistoryOn = false;
+  COR_CHECK_INT(dbRun(DbClose, withoutHistory, NULL), DbRanOk);
+  corDbHistoryOn = true;
   COR_CHECK_INT(dbRun(DbCrash, repairedLife, NULL), DbRanOk);
   COR_CHECK_INT(dbRun(DbCrash, historyTo, (void*) dbPath("after")), DbRanOk);
   if (COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before"))) == false)

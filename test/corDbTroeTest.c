@@ -1189,22 +1189,6 @@ static void noRoom(void* argP)
   histDumpTo((void*) dbPath("before"));
 }
 
-static void repaired(void* argP)
-{
-  noRoom((void*) "temporal");
-}
-
-COR_TEST(theHistoryWrittenAnew)
-{
-  troeNew();
-  corDbHistoryOn = false;
-  COR_CHECK_INT(dbRun(DbClose, withoutHistory, NULL), DbRanOk);
-  corDbHistoryOn = true;
-  COR_CHECK_INT(dbRun(DbCrash, withHistory, (void*) repaired), DbRanOk);
-  COR_CHECK_INT(dbRun(DbCrash, histDumpTo, (void*) dbPath("after")), DbRanOk);
-  COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before")));
-}
-
 COR_TEST(noRoomForTheHistory)
 {
   for (int turn = 0; turn < 2; turn++)
