@@ -34,6 +34,31 @@ Batch update and upsert still log the entity: the broker hands the driver whole 
 the driver never sees which attributes changed. So does the attribute delete (a retrieve and a
 replace in the broker) - `ATTRS_DELETE` is written by nobody yet.
 
+## 2026-12-28 - a snapshot written a piece at a time
+
+A broker that creates entities at full speed (one tenant, 50 connections, a store of 300 000 growing to three million)
+stood still for 0.3 to 1.5 s, once or twice in 18 s. Runs of 5 s had shown it as a p99 that varied (2 to 7 ms), no
+more. The stacks of a broker that used no CPU for 150 ms had, each time, one writer in the file system under the
+tenant's write lock, the flusher and the snapshotter in `fdatasync`, and every other writer waiting for the lock:
+
+1. **`posix_fallocate` by a writer** (5.1 and 10.1 s): the 8 MiB reserve was 0.1 s of log, and the flusher that
+   fills it was in an `fdatasync` of seconds.
+2. **the first write to a page of the mapped log** (`do_get_write_access`): the file's time changes, and that waits
+   for ext4's journal while a commit is on its way to the disk.
+
+Both wait for a disk busy with the snapshot: 1.4 GiB written at once, synced at its end. What was tried, longest
+wait per run, four runs each (unchanged in the same sitting: 30-1 059, 35-1 426 and 20-1 164 ms):
+
+| | longest wait, ms | creates/s |
+|---|---:|---:|
+| slices of 0.1 ms, pieces of 4 MiB synced one by one, the reserve following the write rate | 175 - 1 503 | 74 000 - 143 000 |
+| and 100 MB/s at most | 64 - 485 | 73 000 - 161 000 |
+| and 200 MB/s at most | 17 - 504 (8 runs) | 62 000 - 154 000 |
+| and 200 MB/s at most, and a pause as long as the piece took | 99 - 187 | 130 000 - 151 000 |
+| as built: the same, and an eighth of the free space for the reserve at most | 20 - 162 | 147 000 - 157 000 |
+
+The pieces alone gained nothing: what counts is that the disk is left to the log for half of the time.
+
 ## 2026-10-05 - the log segments memory-mapped: a dead broker loses nothing
 
 A write appended its record to a buffer of the process; the flusher `write()`s and `fdatasync`s it

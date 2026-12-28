@@ -45,6 +45,8 @@ typedef struct CorDbSeg
   unsigned long long    mapLen;
   unsigned long long    len;                           // the records in it
   unsigned long long    alloc;                         // the file's size: allocated ahead of 'len' (posix_fallocate)
+  unsigned long long    reserve;                       // how far ahead (segTopUp): follows the write rate
+  unsigned long long    toppedAt;                      // 'len' at the last segTopUp
   unsigned int          n;                             // its number, <kind>-<n>.cor
   char                  path[600];                     // for the errors
 } CorDbSeg;

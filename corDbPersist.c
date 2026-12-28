@@ -35,6 +35,7 @@
 #include <dirent.h>                                    // opendir, readdir
 #include <sys/file.h>                                  // flock
 #include <sys/mman.h>                                  // mmap, munmap
+#include <sys/statvfs.h>                              // fstatvfs
 #include <sys/stat.h>                                  // mkdir
 #include <time.h>                                      // clock_gettime
 #include <unistd.h>                                    // write, fdatasync, close
@@ -413,7 +414,7 @@ static void filePath(CorDbPersist* pP, const char* kind, unsigned int n, const c
 // never linked: a corDB without the option carries no dependency for it. The five functions are
 // declared here (zstd's stable API), so no header is needed to build either.
 //
-// A compressed file is a sequence of zstd frames, one per 64 MiB of what it holds: a 1 GiB segment is
+// A compressed file is a sequence of zstd frames, one per 64 MiB of what it holds (a snapshot's: per 4 MiB): a 1 GiB segment is
 // compressed and decompressed without ever being one buffer. It replaces the file it compresses with
 // a rename - a compressed file is always whole, never torn - and keeps its name: the first four bytes
 // (zstd's magic) tell it from a log or a snapshot, whose first byte is 'c'.
@@ -589,7 +590,8 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 #define SEG_ROLL      (1024ULL * 1024 * 1024)          // the reader's offsets are ints: no file may reach 2 GiB
 #define SEG_HEADROOM  (256ULL * 1024 * 1024)           // address space past the roll, for the record that crosses it
 #define SEG_STEP      (4ULL * 1024 * 1024)
-#define SEG_RESERVE   (8ULL * 1024 * 1024)           // allocated ahead of the records by the flusher (segTopUp)
+#define SEG_RESERVE      (8ULL * 1024 * 1024)        // allocated ahead of the records by the flusher (segTopUp): at least,
+#define SEG_RESERVE_MAX  (512ULL * 1024 * 1024)      // and at most
 
 
 
@@ -600,7 +602,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 //
 static bool segOpen(CorDbPersist* pP, const char* kind, unsigned int n, CorDbSeg* sP, unsigned long long need)
 {
-  CorDbSeg    seg = { -1, NULL, 0, 0, 0, n, "" };
+  CorDbSeg    seg = { -1, NULL, 0, 0, 0, SEG_RESERVE, 0, n, "" };
   struct stat st;
 
   filePath(pP, kind, n, "cor", seg.path, sizeof(seg.path));
@@ -654,7 +656,7 @@ static bool segFinish(CorDbSeg* sP, bool sync)
   if (sP->map != NULL)
     munmap(sP->map, sP->mapLen);
 
-  if ((sP->alloc != sP->len) && (ftruncate(sP->fd, (off_t) sP->len) != 0))
+  if (ftruncate(sP->fd, (off_t) sP->len) != 0)
   {
     COR_E("corDB: cutting the log segment '%s' to its %llu bytes: %s", sP->path, sP->len, strerror(errno));
     ok = false;
@@ -696,6 +698,7 @@ static bool segRoll(CorDbPersist* pP, CorDbSeg* sP, const char* kind, unsigned l
     return false;
   }
 
+  next.reserve = sP->reserve;                          // the write rate is the same
   pP->retired[pP->retiredN++] = *sP;
   *sP = next;
 
@@ -706,32 +709,84 @@ static bool segRoll(CorDbPersist* pP, CorDbSeg* sP, const char* kind, unsigned l
 
 // -----------------------------------------------------------------------------
 //
-// segTopUp - the segment allocated SEG_RESERVE ahead of its records - rolled first when that would cross
-// the roll. Under 'mutex'; the flusher's, every round
+// segTopUp - the segment allocated ahead of its records - rolled first when that would cross the roll. The flusher's,
+// every round, under ioMutex
 //
 // So a write's record goes into space that was allocated before the write: a full disk is found here,
 // while what is left still holds the writes under way - not by a write that has changed the store
-// already. A burst that outruns it (more than SEG_RESERVE in one round) still grows it in segAppend.
+// already. A burst that outruns it (more than the reserve in one round) still grows it in segAppend.
+//
+// That a write outruns it is not only the full disk's problem: it then allocates under the tenant's write lock, and an
+// allocation waits for the file system's journal, seconds on a disk that a snapshot keeps busy. A round is as long as its
+// fdatasync, so the reserve follows what was written in the last one: four times that, SEG_RESERVE at least and
+// SEG_RESERVE_MAX at most, and it goes down by an eighth per round. The allocation itself is made without 'mutex'.
 //
 static bool segTopUp(CorDbPersist* pP, CorDbSeg* sP, const char* kind)
 {
-  if (sP->fd < 0)
-    return true;
+  pthread_mutex_lock(&pP->mutex);
 
-  unsigned long long rollAt = corDbCompress ? (64ULL * 1024 * 1024) : SEG_ROLL;
+  if (sP->fd < 0)
+  {
+    pthread_mutex_unlock(&pP->mutex);
+    return true;
+  }
+
+  unsigned long long rollAt  = corDbCompress ? (64ULL * 1024 * 1024) : SEG_ROLL;
+  unsigned long long reserve = sP->reserve - sP->reserve / 8;
+  unsigned long long round   = sP->len - sP->toppedAt;
+
+  if (reserve < 4 * round)        reserve = 4 * round;
+  if (reserve < SEG_RESERVE)      reserve = SEG_RESERVE;
+  if (reserve > SEG_RESERVE_MAX)  reserve = SEG_RESERVE_MAX;
 
   if ((sP->len + SEG_RESERVE > rollAt) && (segRoll(pP, sP, kind, 0) == false))
+  {
+    pthread_mutex_unlock(&pP->mutex);
     return false;
+  }
 
-  unsigned long long want = sP->len + SEG_RESERVE;
+  sP->reserve  = reserve;
+  sP->toppedAt = sP->len;
+
+  unsigned long long len   = sP->len;
+  unsigned long long want  = len + reserve;
+  unsigned long long alloc = sP->alloc;
+  int                fd    = sP->fd;                  // open as long as ioMutex is held, rolled or not
 
   if (want > sP->mapLen)
     want = sP->mapLen;
 
-  if (sP->alloc >= want)
+  pthread_mutex_unlock(&pP->mutex);
+
+  if (alloc + reserve / 4 >= want)                     // not every round: three quarters of it left
     return true;
 
-  int e = posix_fallocate(sP->fd, (off_t) sP->alloc, (off_t) (want - sP->alloc));
+  //
+  // A reserve is space nobody else can use, the next snapshot included: an eighth of what is free at most
+  //
+  struct statvfs vfs;
+
+  if ((reserve > SEG_RESERVE) && (fstatvfs(fd, &vfs) == 0))
+  {
+    unsigned long long most = (unsigned long long) vfs.f_bavail * vfs.f_frsize / 8;
+
+    if (most < SEG_RESERVE)
+      most = SEG_RESERVE;
+
+    if (want > len + most)
+      want = len + most;
+
+    if (alloc >= want)
+      return true;
+  }
+
+  int e = posix_fallocate(fd, (off_t) alloc, (off_t) (want - alloc));
+
+  if ((e != 0) && (reserve > SEG_RESERVE))             // no room for the whole reserve: the smallest one will do
+  {
+    want = len + SEG_RESERVE;
+    e    = (alloc >= want) ? 0 : posix_fallocate(fd, (off_t) alloc, (off_t) (want - alloc));
+  }
 
   if (e != 0)
   {
@@ -739,7 +794,11 @@ static bool segTopUp(CorDbPersist* pP, CorDbSeg* sP, const char* kind)
     return false;
   }
 
-  sP->alloc = want;
+  pthread_mutex_lock(&pP->mutex);
+  if ((sP->fd == fd) && (sP->alloc < want))
+    sP->alloc = want;
+  pthread_mutex_unlock(&pP->mutex);
+
   return true;
 }
 
@@ -1054,9 +1113,7 @@ static void flushLocked(CorDbPersist* pP)
   //
   // The next round's records: allocated now, ahead of the writes
   //
-  pthread_mutex_lock(&pP->mutex);
   bool topped = segTopUp(pP, &pP->log, "log") && segTopUp(pP, &pP->hist, "hist");
-  pthread_mutex_unlock(&pP->mutex);
 
   if (topped == false)
     pauseSet("the log of %s cannot be allocated ahead", tenantText(pP));
@@ -1276,9 +1333,82 @@ static bool encodeDocs(CorNode* docsP, Chunks* cP, uint64_t seq, uint64_t t)
 
 // -----------------------------------------------------------------------------
 //
-// SNAPSHOT_SLICE - entities encoded per hold of the read lock: about a millisecond
+// SNAPSHOT_* - the read lock is held for SLICE_US at a time; the file is written and synced a PIECE at a time, a piece
+// every PIECE_US at most (200 MB/s)
 //
-enum { SNAPSHOT_SLICE = 1000 };
+enum { SNAPSHOT_SLICE_US = 100, SNAPSHOT_PIECE = 4 * 1024 * 1024, SNAPSHOT_PIECE_US = 20 * 1000 };
+
+
+
+// -----------------------------------------------------------------------------
+//
+// usSince - microseconds since 't0'
+//
+static long usSince(const struct timespec* t0P)
+{
+  struct timespec now;
+
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (now.tv_sec - t0P->tv_sec) * 1000000 + (now.tv_nsec - t0P->tv_nsec) / 1000;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// snapAside - is the snapshot to leave the disk and the lock to the writers? Not at a stop, nor with the writes paused (a
+// repair): nobody writes then, and both are waited for
+//
+static bool snapAside(void)
+{
+  return (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) == false) && (__atomic_load_n(&paused, __ATOMIC_ACQUIRE) == false);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// snapWrite - what is encoded so far, written to the snapshot's file and synced; its buffers are used again
+//
+// The log is on the same disk. A snapshot written at once and synced at its end - 1.4 GiB - kept the disk busy for
+// seconds, and a write to the log that needs the file system's journal waits for as long, under the tenant's lock: every
+// writer stood still for up to 1.5 s. So a piece at a time, and between two pieces the disk is the log's: for as long as
+// the piece took, and no more than 200 MB/s on a disk that takes them faster than it can go on doing.
+//
+static bool snapWrite(int fd, const char* path, Chunks* cP, bool compress, unsigned long long* bytesP)
+{
+  struct timespec t0;
+
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+
+  for (int i = 0; i < cP->n; i++)
+  {
+    CorBinBuffer* bP = &cP->v[i];
+
+    if ((compress ? zstdWrite(fd, bP->buf, (size_t) bP->len, path) : writeAll(fd, bP->buf, bP->len)) == false)
+      return false;
+
+    *bytesP += (unsigned long long) bP->len;
+    bP->len  = 0;
+  }
+
+  if (fdatasync(fd) != 0)
+    return false;
+
+  if (snapAside())
+  {
+    long tookUs  = usSince(&t0);
+    long pauseUs = SNAPSHOT_PIECE_US - tookUs;
+
+    if (pauseUs < tookUs)   pauseUs = tookUs;
+    if (pauseUs > 1000000)  pauseUs = 1000000;
+
+    struct timespec pause = { pauseUs / 1000000, (pauseUs % 1000000) * 1000 };
+    nanosleep(&pause, NULL);
+  }
+
+  return true;
+}
 
 
 
@@ -1289,8 +1419,8 @@ enum { SNAPSHOT_SLICE = 1000 };
 // True: written - *seqP (if given) is the last record it holds; every one up to it is on the disk.
 //
 // Under the write lock only the start: what is buffered goes to log-N, the segment switches, the
-// cursor is set on the first entity. Then the store is encoded in slices of SNAPSHOT_SLICE entities,
-// each under the READ lock - readers run beside it, writers between the slices.
+// cursor is set on the first entity. Then the store is encoded in slices of SNAPSHOT_SLICE_US, each
+// under the READ lock - readers run beside it, writers between the slices - and written as it goes (snapWrite).
 //
 // So the snapshot is not the store at one instant, and does not need to be: the records are effects
 // (a whole entity put, an id deleted), and recovery replays log-N+1 - every write since the start -
@@ -1363,6 +1493,9 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
 
   bool rolled = ok;
 
+  if (ok)                                              // the new segment, before the old one's sync: that takes as long as the disk wants
+    segTopUp(pP, &pP->log, "log");
+
   if (ok == false)
     COR_E("corDB: snapshot of '%s': no new log segment - no snapshot", pP->tenant);
 
@@ -1383,8 +1516,20 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
   //
   // The slices, under the read lock - the cursor is moved by writers in between (corDbIndex.c)
   //
-  uint64_t t    = nowNs();
-  bool     done = (ok == false);
+  uint64_t           t        = nowNs();
+  bool               done     = (ok == false);
+  bool               compress = corDbCompress && zstdLoad();   // a piece is one zstd frame
+  unsigned long long bytes    = 0;
+  int                fileErr  = 0;                     // the file's errno: no snapshot, the log goes on
+  int                fd       = -1;
+  char               tmpPath[600];
+  char               snapPath[600];
+
+  filePath(pP, "snap", n, "tmp", tmpPath, sizeof(tmpPath));
+  filePath(pP, "snap", n, "cor", snapPath, sizeof(snapPath));
+
+  if (ok && ((fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) < 0))
+    fileErr = (errno != 0) ? errno : EIO;
 
   while (done == false)
   {
@@ -1393,8 +1538,11 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
 
     CorNode* eP = storeP->snapCursor;
 
-    for (int k = 0; (eP != NULL) && (k < SNAPSHOT_SLICE) && ok; k++, eP = eP->next)
+    for (int k = 1; (eP != NULL) && ok && (fileErr == 0); k++, eP = eP->next)
     {
+      if (((k % 16) == 0) && (usSince(&t0) >= SNAPSHOT_SLICE_US))
+        break;
+
       CorBinBuffer* bP = chunkCurrent(&snap);
 
       ok = (bP != NULL) && corDbLogEncode(bP, CorDbLogEntityPut, seq, t, eP);
@@ -1402,15 +1550,17 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
 
     storeP->snapCursor = eP;
 
-    if ((eP == NULL) || (ok == false))
+    if ((eP == NULL) || (ok == false) || (fileErr != 0))
     {
       //
       // The last slice: the subscriptions and registrations, few, whole
       //
-      ok = ok &&
-           encodeArray(corTreeLookup(storeP->tree, "subscriptions"), CorDbLogSubPut, &snap, seq, t) &&
-           encodeArray(corTreeLookup(storeP->tree, "registrations"), CorDbLogRegPut, &snap, seq, t) &&
-           encodeDocs(corTreeLookup(storeP->tree, "docs"), &snap, seq, t);
+      if (ok && (fileErr == 0))
+      {
+        ok = encodeArray(corTreeLookup(storeP->tree, "subscriptions"), CorDbLogSubPut, &snap, seq, t) &&
+             encodeArray(corTreeLookup(storeP->tree, "registrations"), CorDbLogRegPut, &snap, seq, t) &&
+             encodeDocs(corTreeLookup(storeP->tree, "docs"), &snap, seq, t);
+      }
       storeP->snapCursor = NULL;
       done               = true;
     }
@@ -1422,6 +1572,12 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
     if (us > maxUs)
       maxUs = us;
 
+    if (ok && (fileErr == 0) && (snap.n > 0) && (done || (snap.n > 1) || (snapAside() && (snap.v[0].len >= SNAPSHOT_PIECE))))
+    {
+      if (snapWrite(fd, tmpPath, &snap, compress, &bytes) == false)
+        fileErr = (errno != 0) ? errno : EIO;
+    }
+
     //
     // The writers in between two slices. glibc's rwlock prefers readers: released and taken straight
     // back, the read lock went to this thread again before a woken writer ran. A fixed 50 us pause let
@@ -1431,7 +1587,7 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
     // its slice took at most: writers get three quarters of the lock or more, and the snapshot goes on
     // under a steady stream of them. With no writer waiting it goes on at once, as fast as before.
     //
-    if (done == false)
+    if ((done == false) && snapAside())
     {
       struct timespec pause = { 0, 10 * 1000 };
       struct timespec now;
@@ -1448,9 +1604,15 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
 
   long lockedMs = maxUs / 1000;
 
+  if (fd >= 0)
+    close(fd);
+
+  chunksFree(&snap);
+
   if (__atomic_load_n(&pP->dropped, __ATOMIC_ACQUIRE) == true)   // dropped while it was taken: no file
   {
-    chunksFree(&snap);
+    if (fd >= 0)
+      unlink(tmpPath);
     pthread_mutex_lock(&pP->ioMutex);
     pP->snapshotting = false;
     pthread_mutex_unlock(&pP->ioMutex);
@@ -1461,39 +1623,17 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
   {
     if (rolled)                                        // else said already
       COR_E("corDB: snapshot of '%s': out of memory - no snapshot", pP->tenant);
-    chunksFree(&snap);
+    if (fd >= 0)
+      unlink(tmpPath);
     pthread_mutex_lock(&pP->ioMutex);
     pP->snapshotting = false;
     pthread_mutex_unlock(&pP->ioMutex);
     return false;
   }
 
-  char               tmpPath[600];
-  char               snapPath[600];
-  unsigned long long bytes = 0;
+  errno = fileErr;                                     // for the message below
 
-  filePath(pP, "snap", n, "tmp", tmpPath, sizeof(tmpPath));
-  filePath(pP, "snap", n, "cor", snapPath, sizeof(snapPath));
-
-  int fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-
-  ok = (fd >= 0);
-
-  bool compress = corDbCompress && zstdLoad();      // a chunk is at most 64 MiB: one zstd frame each
-
-  for (int i = 0; ok && (i < snap.n); i++)
-  {
-    ok     = compress ? zstdWrite(fd, snap.v[i].buf, (size_t) snap.v[i].len, tmpPath) : writeAll(fd, snap.v[i].buf, snap.v[i].len);
-    bytes += (unsigned long long) snap.v[i].len;
-  }
-  ok = ok && (fdatasync(fd) == 0);
-
-  if (fd >= 0)
-    close(fd);
-
-  chunksFree(&snap);
-
-  if (ok && (rename(tmpPath, snapPath) == 0))
+  if ((fileErr == 0) && (rename(tmpPath, snapPath) == 0))
   {
     syncDir(pP->dir);
     dropBefore(pP, n);
@@ -1974,9 +2114,7 @@ static bool repair(void)
     if (ok)
     {
       pthread_mutex_lock(&pP->ioMutex);
-      pthread_mutex_lock(&pP->mutex);
       ok = segTopUp(pP, &pP->log, "log") && segTopUp(pP, &pP->hist, "hist");
-      pthread_mutex_unlock(&pP->mutex);
       pthread_mutex_unlock(&pP->ioMutex);
     }
   }
@@ -3802,7 +3940,7 @@ void corDbPersistClose(void)
     return;
 
   pthread_mutex_lock(&flushMutex);
-  stopping = true;
+  __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);  // read without the mutex by a snapshot under way (snapWrite)
   pthread_cond_signal(&kickCond);
   pthread_cond_signal(&snapCond);
   pthread_mutex_unlock(&flushMutex);
