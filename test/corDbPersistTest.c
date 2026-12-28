@@ -6,7 +6,9 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
+#include <dlfcn.h>                                       // dlopen
 #include <errno.h>                                       // ENOSPC
+#include <fcntl.h>                                       // O_CREAT
 #include <pthread.h>                                     // pthread_create
 #include <stdio.h>                                       // snprintf
 #include <stdlib.h>                                      // free
@@ -20,6 +22,7 @@
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 
 #include "corDB/corDbGlobals.h"                          // corDbSync
+#include "corDB/corDbHistory.h"                          // corDbHistoryOn
 #include "corDB/corDbLog.h"                              // corDbLogNext
 #include "corDB/corDbPersist.h"                          // corDbPersistSyncWait
 #include "corDB/corDbStore.h"                            // CorDbStore
@@ -658,4 +661,251 @@ COR_TEST(aFailureDuringTheRepair)
   posix_fallocateMock = fallocNoRoom;
   writevMock          = writevSnapshotSeen;
   COR_CHECK_INT(dbRun(DbCrash, duringRepairLife, NULL), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// moreThan2GiB - a compressed snapshot of 33 records of 64 MiB: what one file may hold has no such limit
+//
+// Each record deletes an entity that is not there, whose id is 64 MiB long: nothing of it stays in the store.
+//
+typedef size_t (*Compress)(void* dst, size_t dstCap, const void* src, size_t srcLen, int level);
+
+static size_t frame(char** outP, const char* buf, size_t len)
+{
+  Compress compress = (Compress) dlsym(dlopen("libzstd.so.1", RTLD_NOW), "ZSTD_compress");
+
+  *outP = malloc(len / 100 + 100000);
+  return (compress != NULL) ? compress(*outP, len / 100 + 100000, buf, len, 1) : 0;
+}
+
+COR_TEST(moreThan2GiB)
+{
+  if (testStep() > 1)                                    // under a checker: not enough memory, or time
+  {
+    COR_CHECK(true);
+    return;
+  }
+
+  enum { MIB64 = 64 * 1024 * 1024 };
+  CorBinBuffer out  = { NULL, 0, 0 };
+  char*        id   = malloc(MIB64);
+  char*        z    = NULL;
+  int          none = 0;
+  CorNode      body = { 0 };
+
+  dbDirNew();
+  storeNew();
+  request();
+  memset(id, 'x', MIB64 - 1);
+  id[MIB64 - 1] = 0;
+  body.type     = CorString;
+  body.value.s  = id;
+  corDbLogEncode(&out, CorDbLogEntityDelete, 9, 1, &body);
+
+  size_t n   = frame(&z, out.buf, out.len);
+  char*  all = malloc(33 * n);
+
+  if (COR_CHECK((n > 0) && (n < 1000000)))
+  {
+    for (int ix = 0; ix < 33; ix++)
+      memcpy(&all[ix * n], z, n);
+    fileWrite(dbPath("db/_/snap-000001.cor"), all, 33 * n);
+    COR_CHECK_INT(dbRun(DbCrash, countIs, &none), DbRanOk);
+    COR_CHECK(logHas("33 records replayed"));
+  }
+
+  free(all);
+  free(z);
+  free(id);
+  free(out.buf);
+}
+
+
+
+//
+// A frame's header says how much it holds, and a damaged one says anything
+//
+COR_TEST(aDamagedCompressedFile)
+{
+  char*        z   = NULL;
+  long long    len = 0;
+
+  dbDirNew();
+  storeNew();
+  segment(dbPath("a"), 9, 0, 3, true);
+
+  char*  buf = fileRead(dbPath("a"), &len);
+  size_t n   = frame(&z, buf, len);
+  int    three = 3;
+
+  fileWrite(dbPath("db/_/snap-000001.cor"), z, n);
+  COR_CHECK_INT(dbRun(DbCrash, countIs, &three), DbRanOk);
+
+  for (size_t at = 4; at < n; at++)                      // every byte after the magic, and every length
+  {
+    for (int bit = 0; bit < 8; bit += 1 + testStep() / 5)
+    {
+      z[at] ^= 1 << bit;
+      storeNew();
+      fileWrite(dbPath("db/_/snap-000001.cor"), z, n);
+      z[at] ^= 1 << bit;
+
+      DbRan ran = dbRun(DbCrash, countIs, &three);       // refused - or, for a bit without a meaning, as it was
+      if (!COR_CHECK((ran == DbRefused) || (ran == DbRanOk)))
+        break;
+    }
+  }
+  for (size_t at = 4; at < n; at++)
+  {
+    storeNew();
+    fileWrite(dbPath("db/_/snap-000001.cor"), z, at);
+    if (!COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused))
+      break;
+  }
+
+  //
+  // A good frame of 8 MiB, and one that says it holds 2^63 bytes: the sum is less than nothing
+  //
+  static const char huge[] = { 0x28, (char) 0xB5, 0x2F, (char) 0xFD, (char) 0xC0, 0x58, 0, 0, 0, 0, 0, 0, 0, (char) 0x80, 0x01, 0, 0 };
+  char*             zeros  = calloc(1, 8 * 1024 * 1024);
+
+  free(z);
+  n = frame(&z, zeros, 8 * 1024 * 1024);
+  memcpy(&z[n], huge, sizeof(huge));
+  storeNew();
+  fileWrite(dbPath("db/_/snap-000001.cor"), z, n + sizeof(huge));
+  COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused);
+  COR_CHECK(logHas("a damaged zstd frame at byte"));
+
+  free(zeros);
+  free(buf);
+  free(z);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// What is in --dbDir and is no tenant's: a directory of the file system's, a file somebody left
+//
+static void tenantsAre(void* arg)
+{
+  char names[200] = "";
+
+  for (Tenant* tP = tenantList; tP != NULL; tP = tP->next)
+    snprintf(&names[strlen(names)], sizeof(names) - strlen(names), "%s,", tP->name);
+  COR_CHECK_STR(names, (char*) arg);
+}
+
+static void inTenant(void* arg)
+{
+  Tenant* tP = tenantGetOrCreate((char*) arg);
+
+  if (COR_CHECK(tP != NULL))
+    COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+}
+
+COR_TEST(whatIsNoTenants)
+{
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbClose, inTenant, "office_1"), DbRanOk);
+  mkdir(dbPath("db/lost+found"), 0700);
+  mkdir(dbPath("db/%%4"), 0700);
+  mkdir(dbPath("db/%%zz"), 0700);
+  mkdir(dbPath("db/%%+1"), 0700);
+  mkdir(dbPath("db/.hidden"), 0700);
+  fileWrite(dbPath("db/notes"), "a file", 6);
+
+  COR_CHECK_INT(dbRun(DbClose, tenantsAre, "office_1,"), DbRanOk);
+  COR_CHECK_INT(dirCount(dbDir, "lost"), 1);
+  COR_CHECK_INT(dirCount(dbPath("db/lost+found"), ""), 0);
+  COR_CHECK(logHas("lost+found' is not a tenant directory - left alone"));
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// A tenant whose log cannot be opened: no write to it is acknowledged - the tenant is not there
+//
+static const char* noOpen = "";                          // what a path that cannot be opened to write to has in it
+
+static int openRefused(const char* path, int flags, int mode)
+{
+  if ((noOpen[0] != 0) && ((flags & O_CREAT) != 0) && (strstr(path, noOpen) != NULL))
+  {
+    errno = ENOSPC;
+    return -1;
+  }
+
+  return __real_open(path, flags, mode);
+}
+
+static int mkdirRefused(const char* path, mode_t mode)
+{
+  if (strcmp(noOpen, "mkdir") == 0)
+  {
+    errno = ENOSPC;
+    return -1;
+  }
+
+  return __real_mkdir(path, mode);
+}
+
+static void noLog(void* arg)
+{
+  const char* whatV[] = { "/office/log-", "mkdir", "/office/hist-" };
+
+  for (int ix = 0; ix < 3; ix++)
+  {
+    noOpen = whatV[ix];
+    request();
+    Tenant* tP = tenantGetOrCreate("office");
+
+    if (!COR_CHECK(tP == NULL))
+      break;
+  }
+
+  noOpen = "";                                           // there is room again
+  Tenant* tP = tenantGetOrCreate("office");
+  if (COR_CHECK(tP != NULL))
+  {
+    COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+
+    //
+    // Dropped, and used again: its store is made anew by the first request - or not
+    //
+    COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
+    noOpen = "/office/log-";
+    COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:2','type':'Room'}"), DB_ERR);
+    COR_CHECK_INT(corRest.out.lateStatus, 503);
+
+    CorNode* nodeP = NULL;
+    COR_CHECK_INT(db.entityRetrieve(tP, "urn:E:2", &nodeP), DB_ERR);
+    noOpen = "";
+    COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:3','type':'Room'}"), DB_OK);
+  }
+}
+
+COR_TEST(noLogNoTenant)
+{
+  dbDirNew();
+  openMock       = openRefused;
+  mkdirMock      = mkdirRefused;
+  corDbHistoryOn = true;
+  COR_CHECK_INT(dbRun(DbClose, noLog, NULL), DbRanOk);
+
+  //
+  // The default tenant's, and one that was there: the broker does not start
+  //
+  noOpen = "/_/log-";
+  dirEmpty(dbPath("db/_"));
+  COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRefused);
+  noOpen = "/office/log-";
+  COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRefused);
+  noOpen = "";
+  COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRanOk);
 }
