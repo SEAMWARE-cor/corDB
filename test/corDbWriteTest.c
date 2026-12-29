@@ -387,3 +387,108 @@ COR_TEST(mergesOnlyIfNotChanged)
   dbDirNew();
   COR_CHECK_INT(dbRun(DbCrash, ifNotChanged, NULL), DbRanOk);
 }
+
+
+
+// -----------------------------------------------------------------------------
+//
+// The entities of a batch, read for it: the slots of one id share one copy, the first's; a slot that has its entity already is
+// left as it is, and is nobody's first
+//
+// "Ez" and "FY" have the same djb2 hash, and so has every id made of so many of the two
+//
+static void collidingId(char* id, int ix)
+{
+  strcpy(id, "urn:E:");
+  for (int bit = 0; bit < 7; bit++)
+    memcpy(&id[6 + 2 * bit], (((ix >> bit) & 1) == 0) ? "Ez" : "FY", 2);
+  id[20] = 0;
+}
+
+static void batchRead(int n, int ids, bool colliding)
+{
+  static CorNode  hadV[1];                               // what a slot had
+  CorNode**       targetV = calloc(n, sizeof(CorNode*));
+  int*            idIxV   = calloc(n, sizeof(int));
+  int*            firstV  = calloc(ids, sizeof(int));    // 1 + the slot
+  char            id[40];
+
+  request();
+  CorNode* arrayP = corTreeArray(corRest.kallocP, NULL);
+
+  for (int ix = 0; ix < n; ix++)
+  {
+    idIxV[ix] = rnd(ids);
+    if (colliding)
+      collidingId(id, idIxV[ix]);
+    else
+      snprintf(id, sizeof(id), "urn:E:%d", idIxV[ix]);
+
+    corTreeChildAdd(arrayP, (rnd(50) == 0) ? json("{'type':'Room'}") : json("{'id':'%s','type':'Room'}", id));
+    if (corTreeLookup(arrayP->value.tail, "id") == NULL)
+      idIxV[ix] = -1;
+    if (rnd(20) == 0)
+      targetV[ix] = hadV;
+  }
+
+  COR_CHECK_INT(db.entityBulkRetrieve(&tenant0, arrayP, targetV), DB_OK);
+
+  int  ix   = 0;
+  bool ok   = true;
+  for (CorNode* fragP = arrayP->value.head; ok && (fragP != NULL); fragP = fragP->next, ix++)
+  {
+    int at = idIxV[ix];
+
+    if (targetV[ix] == hadV)
+      continue;
+
+    if ((at == -1) || ((at % 3) == 0))                   // no id, or no such entity
+      ok = COR_CHECK(targetV[ix] == NULL);
+    else if (firstV[at] != 0)
+      ok = COR_CHECK(targetV[ix] == targetV[firstV[at] - 1]);
+    else
+    {
+      firstV[at] = ix + 1;
+      ok         = COR_CHECK(targetV[ix] != NULL) &&
+                   COR_CHECK_STR(corTreeLookup(targetV[ix], "id")->value.s, corTreeLookup(fragP, "id")->value.s) &&
+                   COR_CHECK(corTreeLookup(targetV[ix], "createdAt") != NULL);
+    }
+    if (ok == false)
+      printf("  slot %d of %d, %d ids\n", ix, n, ids);
+  }
+
+  free(firstV);
+  free(idIxV);
+  free(targetV);
+}
+
+COR_TEST(theEntitiesOfABatch)
+{
+  char id[40];
+
+  dbDirNew();
+  if (!COR_CHECK(dbInitHere()))
+    return;
+
+  rndSeed(7);
+  for (int ix = 0; ix < 1000; ix++)
+  {
+    if ((ix % 3) == 0)
+      continue;
+    entityPut(&tenant0, "{'id':'urn:E:%d','type':'Room'}", ix);
+    collidingId(id, ix % 128);
+    if ((ix < 128) && !COR_CHECK_INT(entityPut(&tenant0, "{'id':'%s','type':'Room'}", id), DB_OK))
+      return;
+  }
+
+  for (int n = 1; n <= 40; n++)
+  {
+    batchRead(n, 1 + n / 2, false);
+    batchRead(n, 1 + n / 2, true);
+  }
+  batchRead(1000, 1000, false);
+  batchRead(1000, 128,  true);
+  batchRead(testStep() > 3 ? 1000 : 20000, 1000, false);
+
+  db.close();
+}
