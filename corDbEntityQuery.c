@@ -143,10 +143,9 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
   // at 100 000 entities a `?type=X&limit=20` that walked the rest cost 1 008 req/s while MongoDB, which stops at
   // the page, held 28 500. An unpaged query (orderBy), a count, a near query or a distance order use them all.
   //
-  int needed = dbEntityQueryNeeded(filterP);
-
-  if (needed < 0)                                      // offset + limit is more than an int holds
-    needed = 0;
+  // Not asked for a page that ends beyond what an int holds: that one is not bounded, as 0 says
+  //
+  int needed = ((int64_t) offset + limit <= 0x7FFFFFFF) ? dbEntityQueryNeeded(filterP) : 0;
 
   //
   // Size the candidate array. When the answer is bounded this is the bound, and
