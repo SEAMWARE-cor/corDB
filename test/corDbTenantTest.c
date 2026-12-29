@@ -181,7 +181,6 @@ static void droppedWhileItWaits(void* path)
 {
   Tenant* tP = tenantGetOrCreate("office");
 
-  heldFile      = "/_/log-000000.cor.ztmp";
   fdatasyncMock = fdatasyncHeld;
   segmentFill(&tenant0);
   for (int ms = 0; (ms < 8000) && (__atomic_load_n(&held, __ATOMIC_ACQUIRE) == false); ms++)
@@ -203,6 +202,7 @@ static void droppedWhileItWaits(void* path)
 COR_TEST(droppedBeforeItIsCompressed)
 {
   dbDirNew();
+  heldFile           = "/_/log-000000.cor.ztmp";
   corDbCompress      = true;
   corDbSyncInterval  = 10;
   corDbSnapshotEvery = 65536;
@@ -230,7 +230,6 @@ static void writtenThenDropped(void* arg)
   pthread_t writerTid;
 
   COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
-  heldFile      = "/_/log-000000.cor";
   fdatasyncMock = fdatasyncHeld;
   pthread_create(&otherTid, NULL, writer, &tenant0);     // the flusher in the default tenant's sync, past the office
   while (__atomic_load_n(&held, __ATOMIC_ACQUIRE) == false)
@@ -246,6 +245,7 @@ static void writtenThenDropped(void* arg)
 COR_TEST(droppedBeforeItsSync)
 {
   dbDirNew();
+  heldFile  = "/_/log-000000.cor";
   corDbSync = "request";
   COR_CHECK_INT(dbRun(DbCrash, writtenThenDropped, NULL), DbRanOk);
 }

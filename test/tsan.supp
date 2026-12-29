@@ -1,0 +1,2 @@
+# A test puts its mocks in place while the store's threads run: the pointer that a wrapper reads is not the library's
+race:^__wrap_

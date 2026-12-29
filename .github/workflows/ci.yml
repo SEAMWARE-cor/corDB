@@ -1,0 +1,69 @@
+#
+# CI - corDB built and its unit tests run: x86-64 and ARM, debug and release, under the sanitizers and valgrind, with the
+# coverage in the run's summary. What it links, and the broker it is a plugin of, are main's. Not on macOS: the store
+# is written for Linux (posix_fallocate).
+#
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: corDB
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: corDB                   # -I.. and "corDB/<header>": the directory's name is part of the build
+
+      # before the libraries: with its header there, corBase's coroutines tell valgrind of their stacks
+      - name: valgrind, and the libraries of the distribution
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind libgeos-dev libssl-dev libmicrohttpd-dev libzstd1
+
+      - name: The libraries it links
+        run: |
+          for lib in corBase corLog corAlloc corArgs corTree corJson corHash corHttp corRest corJsonld corNgsild; do git clone -q --depth 1 https://github.com/SEAMWARE-cor/$lib ../$lib; done
+          for lib in corBase corLog corAlloc corArgs corTree corJson corHash corHttp corRest corJsonld corNgsild; do make -j4 -C ../$lib all; done
+
+      - name: The broker's plugin interface
+        run: git clone -q --depth 1 https://github.com/SEAMWARE/coraine ../coraine
+
+      - name: Build - debug, release
+        run: make -j4 all && make -j4 BUILD=release all
+
+      - name: Unit tests - debug
+        run: make -j4 test
+
+      - name: Unit tests - release
+        run: make -j4 BUILD=release test
+
+      - name: Unit tests - address and undefined-behaviour sanitizers
+        run: make -j4 test-san
+
+      - name: Unit tests - thread sanitizer
+        run: make -j4 test-tsan
+
+      - name: Unit tests - valgrind
+        run: make -j4 test-valgrind
+
+      - name: Coverage
+        run: |
+          make -s -j4 coverage > coverage.txt
+          { echo '```'; grep '%' coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -1 coverage.txt

@@ -10,6 +10,7 @@
 #include <errno.h>                                       // errno
 #include <fcntl.h>                                       // open
 #include <stdarg.h>                                      // va_list
+#include <pthread.h>                                     // pthread_mutex_lock
 #include <stdio.h>                                       // snprintf
 #include <stdlib.h>                                      // mkdtemp
 #include <string.h>                                      // strcmp
@@ -71,6 +72,37 @@ bool dbChecked(bool ok)
     ++failedHere;
   }
 
+  return ok;
+}
+
+
+
+//
+// dbCheck, ... - the runner's checks, from any thread: one at a time
+//
+static pthread_mutex_t checkMutex = PTHREAD_MUTEX_INITIALIZER;
+
+bool dbCheck(bool ok, const char* text, const char* file, int line)
+{
+  pthread_mutex_lock(&checkMutex);
+  dbChecked(corUnitTestCheck(ok, text, file, line));
+  pthread_mutex_unlock(&checkMutex);
+  return ok;
+}
+
+bool dbCheckInt(long long value, long long expected, const char* text, const char* file, int line)
+{
+  pthread_mutex_lock(&checkMutex);
+  bool ok = dbChecked(corUnitTestCheckInt(value, expected, text, file, line));
+  pthread_mutex_unlock(&checkMutex);
+  return ok;
+}
+
+bool dbCheckStr(const char* value, const char* expected, const char* text, const char* file, int line)
+{
+  pthread_mutex_lock(&checkMutex);
+  bool ok = dbChecked(corUnitTestCheckStr(value, expected, text, file, line));
+  pthread_mutex_unlock(&checkMutex);
   return ok;
 }
 
@@ -549,8 +581,7 @@ void request(void)
     corRestStateRelease();
 
   corRestStateInit(NULL, "/", "GET");
-  requestTime              += 1000000000ULL;
-  corRest.requestStartTime  = requestTime;
+  corRest.requestStartTime = __atomic_add_fetch(&requestTime, 1000000000ULL, __ATOMIC_SEQ_CST);
 }
 
 

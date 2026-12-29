@@ -315,7 +315,7 @@ test-san:
 
 test-tsan:
 	$(MAKE) BUILD=tsan EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O1 -U_FORTIFY_SOURCE -fsanitize=thread" TEST_LDFLAGS="-fsanitize=thread" obj/tsan/corDBTest
-	COR_DB_TEST_STEP=29 obj/tsan/corDBTest $(T)
+	TSAN_OPTIONS="suppressions=test/tsan.supp atexit_sleep_ms=0" COR_DB_TEST_STEP=29 obj/tsan/corDBTest $(T)
 
 test-valgrind: $(TEST)
 	COR_DB_TEST_STEP=67 valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)

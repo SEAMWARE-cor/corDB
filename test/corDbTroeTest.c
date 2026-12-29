@@ -54,8 +54,11 @@ static void troeNew(void)
 //
 // filterNew - a temporal query of everything
 //
+static TroeRangeInfo range;
+
 static TroeQueryFilter filterNew(void)
 {
+  memset(&range, 0, sizeof(range));                      // its texts are the last request's
   TroeQueryFilter filter;
 
   memset(&filter, 0, sizeof(filter));
@@ -74,7 +77,6 @@ static TroeQueryFilter filterNew(void)
 //
 // query - its answer, as text
 //
-static TroeRangeInfo range;
 
 static CorNode* queryTree(TroeQueryFilter* fP)
 {

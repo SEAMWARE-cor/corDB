@@ -548,8 +548,7 @@ static void behindLife(void* arg)
   pthread_t tid;
 
   padded(0, 1000, DB_OK);
-  corDbSyncInterval = 60000;                             // from here no flush in the way: the room is what there is
-  msSleep(50);
+  msSleep(50);                                           // the first flush; the next is a minute away: the room is what there is
   fallocWaits = 200;
   fallocFails = 1;
   pthread_create(&tid, NULL, behind, NULL);
@@ -578,6 +577,7 @@ COR_TEST(aWriteBehindOneThatFailed)
   dbDirNew();
   bool* keptP = __real_mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
+  corDbSyncInterval   = 60000;
   posix_fallocateMock = fallocNoRoom;
   COR_CHECK_INT(dbRun(DbCrash, behindLife, keptP), DbRanOk);
   posix_fallocateMock = NULL;
@@ -609,6 +609,15 @@ static ssize_t writevSnapshotSeen(int fd, const struct iovec* v, int n)
   }
 
   return __real_writev(fd, v, n);
+}
+
+static uint64_t logNumber(CorDbPersist* pP)
+{
+  pthread_mutex_lock(&pP->mutex);
+  uint64_t n = pP->log.n;
+  pthread_mutex_unlock(&pP->mutex);
+
+  return n;
 }
 
 static void duringRepairLife(void* unused)
@@ -647,12 +656,12 @@ static void duringRepairLife(void* unused)
   COR_CHECK_INT(corDbPersistSyncWait(), CorDbNotLogged);
   pthread_mutex_unlock(&pP->ioMutex);
 
-  uint64_t snapN = pP->log.n;
+  uint64_t snapN = logNumber(pP);
 
   for (int ms = 0; (ms < 5000) && db.paused(NULL, 0, NULL); ms += 10)
     msSleep(10);
   COR_CHECK(db.paused(NULL, 0, NULL) == false);
-  COR_CHECK(pP->log.n > snapN);                          // resumed after a snapshot taken after the last failure
+  COR_CHECK(logNumber(pP) > snapN);                          // resumed after a snapshot taken after the last failure
 }
 
 COR_TEST(aFailureDuringTheRepair)

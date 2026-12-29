@@ -23,10 +23,13 @@
 #undef  COR_CHECK
 #undef  COR_CHECK_INT
 #undef  COR_CHECK_STR
-#define COR_CHECK(condition)            dbChecked(corUnitTestCheck((condition), #condition, __FILE__, __LINE__))
-#define COR_CHECK_INT(value, expected)  dbChecked(corUnitTestCheckInt((long long) (value), (long long) (expected), #value, __FILE__, __LINE__))
-#define COR_CHECK_STR(value, expected)  dbChecked(corUnitTestCheckStr((value), (expected), #value, __FILE__, __LINE__))
+#define COR_CHECK(condition)            dbCheck((condition), #condition, __FILE__, __LINE__)
+#define COR_CHECK_INT(value, expected)  dbCheckInt((long long) (value), (long long) (expected), #value, __FILE__, __LINE__)
+#define COR_CHECK_STR(value, expected)  dbCheckStr((value), (expected), #value, __FILE__, __LINE__)
 
+extern bool dbCheck(bool ok, const char* text, const char* file, int line);        // from any thread
+extern bool dbCheckInt(long long value, long long expected, const char* text, const char* file, int line);
+extern bool dbCheckStr(const char* value, const char* expected, const char* text, const char* file, int line);
 extern bool dbChecked(bool ok);
 
 
