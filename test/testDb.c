@@ -286,7 +286,10 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
   if (pid == 0)
   {
     endWithParent();
-    alarm(20);
+    alarm(90);                                           // a hang catcher, not a deadline: the disk-failure tests run a
+                                                         // broker that waits seconds for a background persist pause to
+                                                         // engage and clear, and a loaded CI runner stretches that well
+                                                         // past the few it takes unloaded - generous so only a true hang trips it
     failedHere = 0;
 
     if (dbInitHere() == false)

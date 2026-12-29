@@ -285,9 +285,9 @@ static void repairedLife(void* argP)
   request();
   syncFails = true;
   COR_CHECK_INT(troe.entityTemporalAttrsAdd(&tenant0, "urn:e:0", json("{'q':{'type':'Property','value':'the last'}}")), TROE_OK);
-  COR_CHECK(pausedUntil(true, 60000));
+  COR_CHECK(pausedUntil(true, 40000));
   historyTo((void*) dbPath("before"));
-  COR_CHECK(pausedUntil(false, 60000));
+  COR_CHECK(pausedUntil(false, 40000));
   if ((step != StepNone) && (step != StepLate))
   {
     if (COR_CHECK(failed > ((step == StepTruncate) ? 0 : 1)) == false)   // it was met, and passed the next time
@@ -429,7 +429,7 @@ static void oneBigRecord(void* argP)
     COR_CHECK_INT(corRest.out.lateStatus, 503);
     COR_CHECK(logHas("could not take a record"));
     full = false;
-    COR_CHECK(pausedUntil(false, 60000));
+    COR_CHECK(pausedUntil(false, 40000));
   }
 
   request();
