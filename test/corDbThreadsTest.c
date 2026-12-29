@@ -84,6 +84,7 @@ static void* writer(void* arg)
     }
   }
 
+  requestEnd();
   return NULL;
 }
 
@@ -105,6 +106,8 @@ static void* reader(void* arg)
     int  ix = (n / Writers) % IdsEach;
     char text[60];
 
+    if (testStep() > 50)                                 // valgrind runs one thread at a time: the writers' turn
+      msSleep(5);
     request();
     if ((n % 2) == 0)
     {
@@ -139,6 +142,7 @@ static void* reader(void* arg)
     }
   }
 
+  requestEnd();
   return NULL;
 }
 
@@ -180,6 +184,7 @@ static void* historian(void* arg)
     }
   }
 
+  requestEnd();
   return NULL;
 }
 
@@ -191,6 +196,8 @@ static void* tenants(void* arg)
   {
     Tenant* tP = tenantGetOrCreate("office");
 
+    if (testStep() > 50)
+      msSleep(20);
     for (int ix = 0; ix < 5; ix++)
       COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:%d','type':'T','p':{'type':'Property','value':%d}}", ix, n), DB_OK);
     COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
@@ -198,6 +205,7 @@ static void* tenants(void* arg)
       COR_CHECK_INT(db.tenantRelease(tP), DB_OK);
   }
 
+  requestEnd();
   return NULL;
 }
 
@@ -246,7 +254,7 @@ static void atOnce(int ix)
   corDbSnapshotEvery = 1;
   corDbLockPrefer    = (ix == 2) ? "writes" : "reads";
   corDbIndexesOption = (ix == 2) ? "" : "urn:a";
-  writes             = ((testStep() == 1) ? 1500 : 200) / ((ix == 0) ? 3 : 1);
+  writes             = ((testStep() == 1) ? 1500 : (testStep() > 50) ? 100 : 200) / ((ix == 0) ? 3 : 1);
 
   COR_CHECK_INT(dbRun(DbCrash, manyAtOnce, (void*) dbPath("was")), DbRanOk);
   COR_CHECK_INT(dbRun(DbCrash, dbDumpTo, (void*) dbPath("is")), DbRanOk);
@@ -273,6 +281,7 @@ static void* writeWaits(void* arg)
   (void) arg;
   COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:2','type':'T','urn:a':{'type':'Property','value':1}}"), DB_OK);
   __atomic_store_n(&step, 2, __ATOMIC_RELEASE);
+  requestEnd();
   return NULL;
 }
 
@@ -289,6 +298,7 @@ static void* readDoesNot(void* arg)
 
   int no = 0;
   __atomic_compare_exchange_n(&step, &no, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  requestEnd();
   return NULL;
 }
 

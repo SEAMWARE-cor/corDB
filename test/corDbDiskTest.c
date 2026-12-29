@@ -129,10 +129,14 @@ static void diskSync(int fd, bool ok)
   }
 
   diskGrow(fP, st.st_size);
-  long long at   = fP->from;
+  //
+  // From some pages before the last that had changed: of a record being copied, the end may be there before its beginning
+  //
+  long long last = fP->from;
+  long long at   = (last > 64 * PAGE) ? last - 64 * PAGE : 0;
   int       same = 0;
 
-  for (; (at < st.st_size) && (same < 64); at += PAGE)
+  for (; (at < st.st_size) && ((at <= last) || (same < 64)); at += PAGE)
   {
     long long n = (st.st_size - at < PAGE) ? st.st_size - at : PAGE;
 
@@ -247,6 +251,7 @@ static void diskPowerCut(const char* to)
 //
 static int  failuresLeft = 0;
 static bool failSyncs    = true;
+static int  slowOneIn    = 0;
 
 #if defined(__linux__)    // mocks
 static bool fails(void)
@@ -263,8 +268,25 @@ static bool inDb(const char* path)
   return strncmp(path, dbDir, strlen(dbDir)) == 0;
 }
 
+//
+// slow - a disk takes its time, and not always the same: what runs beside it gets further, or not
+//
+static void slow(void)
+{
+  if (slowOneIn != 0)
+  {
+    pthread_mutex_lock(&diskMutex);
+    int ms = (rnd(slowOneIn) == 0) ? rnd(6) : 0;
+    pthread_mutex_unlock(&diskMutex);
+
+    if (ms > 0)
+      msSleep(ms);
+  }
+}
+
 static int fdatasyncDisk(int fd)
 {
+  slow();
   pthread_mutex_lock(&diskMutex);
   bool bad = failSyncs && fails();
   if (diskOn)
@@ -279,6 +301,7 @@ static int fsyncDisk(int fd)
 {
   struct stat st;
 
+  slow();
   pthread_mutex_lock(&diskMutex);
   bool bad = failSyncs && fails();
   __real_fstat(fd, &st);
@@ -300,6 +323,7 @@ static int openDisk(const char* path, int flags, int mode)
 {
   struct stat st;
 
+  slow();
   pthread_mutex_lock(&diskMutex);
 
   bool isNew = inDb(path) && ((flags & O_CREAT) != 0) && (__real_stat(path, &st) != 0);
@@ -346,6 +370,8 @@ static int renameDisk(const char* from, const char* to)
 {
   struct stat st;
 
+  slow();
+
   pthread_mutex_lock(&diskMutex);
   if (fails())
   {
@@ -368,6 +394,7 @@ static int renameDisk(const char* from, const char* to)
 
 static int unlinkDisk(const char* path)
 {
+  slow();
   pthread_mutex_lock(&diskMutex);
   int r = __real_unlink(path);
   if (diskOn && (r == 0) && inDb(path))
@@ -379,6 +406,7 @@ static int unlinkDisk(const char* path)
 
 static int fallocateDisk(int fd, off_t from, off_t len)
 {
+  slow();
   pthread_mutex_lock(&diskMutex);
   bool bad = fails();
   pthread_mutex_unlock(&diskMutex);
@@ -415,6 +443,7 @@ static ssize_t writeDisk(int fd, const void* buf, size_t n)
 
 static int ftruncateDisk(int fd, off_t len)
 {
+  slow();
   pthread_mutex_lock(&diskMutex);
   bool bad = fails();
   pthread_mutex_unlock(&diskMutex);
@@ -637,8 +666,9 @@ static void failingLife(void* arg)
 
 static void oneDisk(int seed, bool power, const char* sync, int fail)
 {
-  int n = 300;
+  int n = (testStep() > 10) ? 120 : 300;
 
+  logNew();
   rndSeed(seed + 1);
   modelNew(seed);
   corDbSync          = (char*) sync;
@@ -646,6 +676,7 @@ static void oneDisk(int seed, bool power, const char* sync, int fail)
   corDbCompress      = (seed % 4 == 1);
   failuresLeft       = fail;
   diskOn             = power;
+  slowOneIn          = seed % 5;                         // 0: never
   diskMocks();
   COR_CHECK_INT(dbRun(DbCrash, failingLife, &n), DbRanOk);
   diskMocksOff();
@@ -653,7 +684,12 @@ static void oneDisk(int seed, bool power, const char* sync, int fail)
   if (power)
     dirCopy(dbPath("cut"), dbDir);
   if (COR_CHECK_INT(dbRun(DbClose, modelCheck, NULL), DbRanOk) == false)
-    printf("  seed %d\n", seed);
+  {
+    char* log = fileRead(dbPath("corDB.log"), NULL);
+
+    printf("  seed %d - the broker's log:\n%s\n", seed, log);
+    free(log);
+  }
   COR_CHECK_INT(dbRun(DbClose, modelCheck, NULL), DbRanOk);
   COR_CHECK(modelP->acked > n / 10);
 
@@ -663,15 +699,60 @@ static void oneDisk(int seed, bool power, const char* sync, int fail)
 
 static void crashSeed(int ix)      { oneDisk(ix, false, "interval", 0); }
 static int  seedFrom = 0;
-static void failSeed(int ix)       { ix += seedFrom; oneDisk(ix, false, "interval", 1 + ix); }
-static void powerSeed(int ix)      { oneDisk(ix, true,  "request",  0); }
-static void powerFailSeed(int ix)  { ix += seedFrom; oneDisk(ix, true,  "request",  1 + ix); }
 
-COR_TEST(crash)                    { dbDirNew(); dbParallel(16, crashSeed); }
-COR_TEST(failuresAndACrash)        { dbDirNew(); seedFrom = 0; dbParallel(8, failSeed); }
-COR_TEST(failuresAndACrash2)       { dbDirNew(); seedFrom = 8; dbParallel(8, failSeed); }
-COR_TEST(failuresAndACrash3)       { dbDirNew(); seedFrom = 16; dbParallel(8, failSeed); }
-COR_TEST(powerCut)                 { dbDirNew(); dbParallel(16, powerSeed); }
-COR_TEST(failuresAndAPowerCut)     { dbDirNew(); seedFrom = 0; dbParallel(8, powerFailSeed); }
-COR_TEST(failuresAndAPowerCut2)    { dbDirNew(); seedFrom = 8; dbParallel(8, powerFailSeed); }
-COR_TEST(failuresAndAPowerCut3)    { dbDirNew(); seedFrom = 16; dbParallel(8, powerFailSeed); }
+static int seedOf(int ix)                                // COR_DB_TEST_SEED=<n>: others than the usual ones
+{
+  const char* more = getenv("COR_DB_TEST_SEED");
+
+  return ix + seedFrom + ((more != NULL) ? 24 * atoi(more) : 0);
+}
+
+static void failSeed(int ix)       { oneDisk(seedOf(ix), false, "interval", 1 + ix + seedFrom); }
+static void powerSeed(int ix)      { oneDisk(ix, true,  "request",  0); }
+static void powerFailSeed(int ix)  { oneDisk(seedOf(ix), true,  "request",  1 + ix + seedFrom); }
+
+#if defined(__linux__)    // mocks
+//
+// The disk of these tests is one: a page written after one behind it is on it too, once synced. (A copy of a record under way,
+// as a sync comes by, may have its end there and not yet its beginning)
+//
+COR_TEST(theDiskItself)
+{
+  dbDirNew();
+
+  char      path[300];
+  char      page[PAGE];
+  long long len = 0;
+
+  snprintf(path, sizeof(path), "%s/file", dbDir);
+  diskOn = true;
+  int fd = openDisk(path, O_RDWR | O_CREAT, 0600);
+
+  memset(page, 'x', sizeof(page));
+  COR_CHECK_INT(__real_ftruncate(fd, 200 * PAGE), 0);
+  for (int ix = 11; ix >= 10; ix--)
+  {
+    COR_CHECK_INT(pwrite(fd, page, PAGE, ix * PAGE), PAGE);
+    COR_CHECK_INT(fdatasyncDisk(fd), 0);
+  }
+
+  struct stat st;
+  COR_CHECK_INT(fstat(fd, &st), 0);
+  DiskFile* fP = diskFile(st.st_ino);
+  len = fP->size;
+  COR_CHECK_INT(len, 200 * PAGE);
+  COR_CHECK(memcmp(&fP->disk[11 * PAGE], page, PAGE) == 0);
+  COR_CHECK(memcmp(&fP->disk[10 * PAGE], page, PAGE) == 0);
+  close(fd);
+}
+#endif  // mocks
+
+
+COR_TEST(crash)                    { dbDirNew(); dbParallel(testStep() > 10 ? 3 : 16, crashSeed); }
+COR_TEST(failuresAndACrash)        { dbDirNew(); seedFrom = 0; dbParallel(testStep() > 10 ? 2 : 8, failSeed); }
+COR_TEST(failuresAndACrash2)       { dbDirNew(); seedFrom = 8; dbParallel(testStep() > 10 ? 2 : 8, failSeed); }
+COR_TEST(failuresAndACrash3)       { dbDirNew(); seedFrom = 16; dbParallel(testStep() > 10 ? 2 : 8, failSeed); }
+COR_TEST(powerCut)                 { dbDirNew(); dbParallel(testStep() > 10 ? 3 : 16, powerSeed); }
+COR_TEST(failuresAndAPowerCut)     { dbDirNew(); seedFrom = 0; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }
+COR_TEST(failuresAndAPowerCut2)    { dbDirNew(); seedFrom = 8; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }
+COR_TEST(failuresAndAPowerCut3)    { dbDirNew(); seedFrom = 16; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }

@@ -313,6 +313,7 @@ static void historyAnew(int ix)
     COR_CHECK_INT(dbRun(DbCrash, historyTo, (void*) dbPath("after")), DbRanOk);
     COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before")));
   }
+  free(n);
 }
 
 COR_TEST(theHistoryOnAFailingDisk)
@@ -333,7 +334,7 @@ static bool full = false;
 
 static int fallocateFull(int fd, off_t from, off_t len)
 {
-  return full ? ENOSPC : __real_posix_fallocate(fd, from, len);
+  return (full && (len > 30 * 1024 * 1024)) ? ENOSPC : __real_posix_fallocate(fd, from, len);     // the record's, not what is allocated ahead
 }
 
 static __thread bool noRealloc = false;
@@ -351,7 +352,7 @@ static void* reallocNot(void* p, size_t size)
 static void oneBigRecord(void* argP)
 {
   int   how = *(int*) argP;
-  int   len = 60 * 1024 * 1024;
+  int   len = ((testStep() > 10) ? 40 : 60) * 1024 * 1024;
   char* big = malloc(len + 1);
 
   memset(big, 'x', len);
@@ -451,6 +452,10 @@ static void manyBytesThere(void* argP)
 
 COR_TEST(compressedSegments)
 {
+  COR_CHECK(testStep() >= 1);
+  if (testStep() > 50)                                   // under valgrind: not the time for it
+    return;
+
   dbDirNew();
   troeRegister(&troe);
   corDbCompress = true;

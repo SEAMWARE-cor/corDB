@@ -213,6 +213,10 @@ static void droppedWhileItWaits(void* path)
 
 COR_TEST(droppedBeforeItIsCompressed)
 {
+  COR_CHECK(testStep() >= 1);
+  if (testStep() > 50)                                   // under valgrind: 64 MiB of log, not the time for it
+    return;
+
   dbDirNew();
   heldFile           = "/_/log-000000.cor.ztmp";
   corDbCompress      = true;
@@ -320,7 +324,9 @@ COR_TEST(aDropThatCannotDelete)
   COR_CHECK_INT(dbRun(DbClose, dropThatFails, NULL), DbRanOk);
   COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 1);
   COR_CHECK_INT(dbRun(DbCrash, officeNow, (void*) dbPath("is")), DbRanOk);
-  COR_CHECK_STR(fileRead(dbPath("is"), NULL), "");
+  char* is = fileRead(dbPath("is"), NULL);
+  COR_CHECK_STR(is, "");
+  free(is);
   COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 0);
 
   mkdir(dbPath("db/.dropped-lab"), 0700);                // one that stays

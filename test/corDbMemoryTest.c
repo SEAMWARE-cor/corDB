@@ -334,6 +334,8 @@ static void refusals(int ix)
   //
   if (strcmp(functionV[ix].name, "entityAttrsSet") != 0)
     setenv("COR_TREE_HEAP", "malloc", 1);
+  else
+    unsetenv("COR_TREE_HEAP");
 
   functionIx = ix;
   sharedP    = __real_mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);

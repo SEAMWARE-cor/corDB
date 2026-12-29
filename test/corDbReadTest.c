@@ -380,7 +380,9 @@ static void tenantsNext(void* arg)
   (void) arg;
   char* is = dbDump(tenantGetOrCreate("t2"));
 
-  COR_CHECK_STR(is, fileRead(dbPath("t2"), NULL));
+  char* was = fileRead(dbPath("t2"), NULL);
+  COR_CHECK_STR(is, was);
+  free(was);
   free(is);
   is = dbDump(tenantGetOrCreate("t1"));
   COR_CHECK((strstr(is, "urn:E:1") != NULL) && (strchr(is, '\n') == is + strlen(is) - 1));

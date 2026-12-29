@@ -10,7 +10,17 @@
 #include <errno.h>                                       // errno
 #include <fcntl.h>                                       // open
 #include <stdarg.h>                                      // va_list
+#if defined(__linux__)
+#include <signal.h>                                      // SIGKILL
+#include <sys/prctl.h>                                   // prctl
+#endif
+#if defined(__has_include)
+#if __has_include(<valgrind/valgrind.h>)
+#include <valgrind/valgrind.h>                           // VALGRIND_CLO_CHANGE
+#endif
+#endif
 #include <pthread.h>                                     // pthread_mutex_lock
+#include <stddef.h>                                      // offsetof
 #include <stdio.h>                                       // snprintf
 #include <stdlib.h>                                      // mkdtemp
 #include <string.h>                                      // strcmp
@@ -214,14 +224,47 @@ void dbDirNew(void)
 
 // -----------------------------------------------------------------------------
 //
+// leakCheck - valgrind's search for leaks when this process ends: off while a store is open - it is not freed in a crash, and the
+// search reads all that is mapped, past the end of a log's file too
+//
+static void leakCheck(bool on)
+{
+#ifdef VALGRIND_CLO_CHANGE
+  if (on)
+    VALGRIND_CLO_CHANGE("--leak-check=full");
+  else
+    VALGRIND_CLO_CHANGE("--leak-check=no");
+#else
+  (void) on;
+#endif
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // dbInitHere -
 //
 bool dbInitHere(void)
 {
+  leakCheck(false);
   dbRegister(&db);
   request();
 
   return db.init() == 0;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// endWithParent - a test that is stopped takes its processes with it
+//
+static void endWithParent(void)
+{
+#if defined(__linux__)
+  prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
 }
 
 
@@ -241,6 +284,7 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
 
   if (pid == 0)
   {
+    endWithParent();
     alarm(20);
     failedHere = 0;
 
@@ -258,7 +302,10 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
       func(arg);
 
     if (end == DbClose)
+    {
       db.close();
+      leakCheck(true);
+    }
 
     fflush(stdout);
 #ifdef COR_TEST_COVERAGE
@@ -331,6 +378,7 @@ void dbParallel(int n, void (*func)(int ix))
 
     if (pidV[ix] == 0)
     {
+      endWithParent();
       alarm(20);
       snprintf(&testDir[strlen(testDir)], sizeof(testDir) - strlen(testDir), "/%d", ix);
       mkdir(testDir, 0755);
@@ -604,6 +652,12 @@ void request(void)
   corRest.requestStartTime = __atomic_add_fetch(&requestTime, 1000000000ULL, __ATOMIC_SEQ_CST);
 }
 
+void requestEnd(void)
+{
+  if (corRest.kallocP != NULL)
+    corRestStateRelease();
+}
+
 
 
 // -----------------------------------------------------------------------------
@@ -757,7 +811,10 @@ CorNode* membersSorted(CorNode* nodeP, int levels)
     CorNode* copyP = (CorNode*) corAlloc(corRest.kallocP, sizeof(CorNode));
     int      ix    = n++;
 
-    *copyP      = *membersSorted(childP, levels - 1);
+    CorNode* fromP = membersSorted(childP, levels - 1);
+    bool     tail  = (fromP->type == CorObject) || (fromP->type == CorArray);
+
+    memcpy(copyP, fromP, tail ? sizeof(CorNode) : offsetof(CorNode, value.tail));      // only a container has a tail
     copyP->next = NULL;
 
     for (; (ix > 0) && (strcmp(v[ix - 1]->name, copyP->name) > 0); ix--)

@@ -303,7 +303,8 @@ $(OBJDIR)/test/corUnitTest.o: $(COR_LIBS)/corBase/corUnitTest.c $(OBJDIR)/.flags
 #                 directory, obj/cov/run.*: no run adds to another's
 #
 # COR_DB_TEST_STEP=<n>: the tests that go through every byte of a file go through every n-th - each is a store recovered in a
-# process of its own, slow under a checker
+# process of its own, slow under a checker. COR_TREE_HEAP=malloc: the trees' nodes from malloc, where a checker sees each - corTree's
+# own heap is a 32 GB range of addresses
 #
 test: $(TEST)
 	$(TEST) $(T)
@@ -311,14 +312,14 @@ test: $(TEST)
 test-san:
 	$(MAKE) BUILD=san EXTRA_CFLAGS="$(EXTRA_CFLAGS) -U_FORTIFY_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
 	        TEST_LDFLAGS="-fsanitize=address,undefined" obj/san/corDBTest
-	COR_DB_TEST_STEP=5 obj/san/corDBTest $(T)
+	COR_TREE_HEAP=malloc COR_DB_TEST_STEP=5 obj/san/corDBTest $(T)
 
 test-tsan:
 	$(MAKE) BUILD=tsan EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O1 -U_FORTIFY_SOURCE -fsanitize=thread" TEST_LDFLAGS="-fsanitize=thread" obj/tsan/corDBTest
 	TSAN_OPTIONS="suppressions=test/tsan.supp atexit_sleep_ms=0" COR_DB_TEST_STEP=29 obj/tsan/corDBTest $(T)
 
 test-valgrind: $(TEST)
-	COR_DB_TEST_STEP=67 valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)
+	COR_TREE_HEAP=malloc COR_DB_TEST_STEP=67 valgrind -q --vgdb=no --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)
 
 coverage:
 	$(MAKE) BUILD=cov EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O0 --coverage -fprofile-update=atomic -DCOR_TEST_COVERAGE" TEST_LDFLAGS=--coverage obj/cov/corDBTest

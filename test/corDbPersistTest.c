@@ -589,6 +589,94 @@ COR_TEST(aWriteBehindOneThatFailed)
 
 // -----------------------------------------------------------------------------
 //
+// aRepairAsAWriteFails - the pause is there, and a repair begins, before the write that failed has marked its log
+//
+static int pausedLines = 0;
+
+static ssize_t writePausedSlowly(int fd, const struct iovec* v, int n)
+{
+  bool pausedLine = false;
+
+  for (int ix = 0; ix < n; ix++)
+    pausedLine = pausedLine || (memmem(v[ix].iov_base, v[ix].iov_len, "PAUSED", 6) != NULL);
+
+  if (pausedLine && (__atomic_fetch_add(&pausedLines, 1, __ATOMIC_ACQ_REL) == 0))
+    msSleep(300);                                        // the flusher's round is every 5 ms
+
+  return __real_writev(fd, v, n);
+}
+
+static const char* slowDir = NULL;                       // the tenant whose disk takes its time: the flusher is there, past the other one
+
+static int fdatasyncSlowly(int fd)
+{
+  char link[64];
+  char path[300];
+
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  ssize_t len = readlink(link, path, sizeof(path) - 1);
+  path[(len > 0) ? len : 0] = 0;
+
+  if (strstr(path, slowDir) != NULL)
+    msSleep(100);
+
+  return __real_fdatasync(fd);
+}
+
+static void repairedTooEarly(void* arg)
+{
+  int     ix   = *(int*) arg;
+  Tenant* tP   = (ix == 0) ? &tenant0 : tenantGetOrCreate("second");
+  char*   pad  = malloc(9 * 1024 * 1024 + 1);
+
+  memset(pad, 'x', 9 * 1024 * 1024);
+  pad[9 * 1024 * 1024] = 0;
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+  COR_CHECK_INT(entityPut(tenantGetOrCreate("second"), "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+  msSleep(50);
+
+  slowDir       = (ix == 0) ? "/db/second/" : "/db/_/";
+  fdatasyncMock = fdatasyncSlowly;
+  msSleep(150);
+  writevMock    = writePausedSlowly;
+  fallocFails   = 1;
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:2','type':'Room','pad':{'type':'Property','value':'%s'}}", pad), DB_OK);   // more than there is ahead
+  COR_CHECK_INT(corRest.out.lateStatus, 503);
+  COR_CHECK(__atomic_load_n(&pausedLines, __ATOMIC_ACQUIRE) > 0);
+  free(pad);
+
+  for (int ms = 0; (ms < 9000) && db.paused(NULL, 0, NULL); ms += 10)
+    msSleep(10);
+  COR_CHECK(db.paused(NULL, 0, NULL) == false);
+
+  COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:3','type':'Room'}"), DB_OK);                                               // resumed: written, and kept
+  COR_CHECK_INT(corRest.out.lateStatus, 0);
+  dbDumpTo((void*) dbPath("was"));
+}
+
+static void repairAsAWriteFails(int ix)
+{
+  logNew();
+  posix_fallocateMock = fallocNoRoom;
+  COR_CHECK_INT(dbRun(DbCrash, repairedTooEarly, &ix), DbRanOk);
+  posix_fallocateMock = NULL;
+  COR_CHECK_INT(dbRun(DbCrash, dbDumpTo, (void*) dbPath("is")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("is"), dbPath("was")));
+}
+#endif  // mocks
+
+
+COR_TEST(aRepairAsAWriteFails)
+{
+  dbDirNew();
+  dbParallel(2, repairAsAWriteFails);                    // whichever tenant the flusher takes first
+}
+
+
+
+#if defined(__linux__)    // mocks
+// -----------------------------------------------------------------------------
+//
 // aFailureDuringTheRepair - the log fails again when the repair has written the store anew and is about to say so
 //
 static int stage = 0;                                    // 1: a repair is awaited, 2: its snapshot is written, 3: go on

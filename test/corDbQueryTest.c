@@ -643,6 +643,7 @@ static bool queryWithNoMemory(Tenant* tP)
 
 COR_TEST(noMemoryForAnIndex)
 {
+  unsetenv("COR_TREE_HEAP");                             // ldEntityAttrsSet (corNgsild) takes a node for granted
   dbDirNew();
   if (!COR_CHECK(dbInitHere()))
     return;

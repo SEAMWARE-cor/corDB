@@ -86,6 +86,7 @@ extern void        msSleep(int ms);
 extern uint64_t    requestTime;                          // the time of the current one, ns
 
 extern void        request(void);                        // begins one; what the one before allocated is gone
+extern void        requestEnd(void);                                                      // a thread's last
 extern CorNode*    json(const char* fmt, ...) __attribute__((format(printf, 1, 2)));       // parsed, with '\'' for '"'
 extern CorNode*    entity(const char* fmt, ...) __attribute__((format(printf, 1, 2)));     // ... an entity in the store's form
 extern const char* text(CorNode* nodeP);                 // JSON - of the request's memory

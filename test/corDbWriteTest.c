@@ -152,6 +152,7 @@ COR_TEST(refusedGeometryOfEveryWrite)
 
   char* next = fileRead(dbPath("next"), NULL);
   COR_CHECK((strstr(next, "urn:E:3") != NULL) && (strstr(next, "[2,2],[2,0]") == NULL));
+  free(next);
 }
 
 
