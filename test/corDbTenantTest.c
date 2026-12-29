@@ -538,12 +538,12 @@ COR_TEST(whileASnapshotIsWritten)
 // While serving: a tenant that cannot be opened just then - no file descriptor, no memory - is a request that fails. The broker
 // goes on, and so does the tenant once it can
 //
-static int failNumber = 0;                               // the call about 'late' that fails
-static int calls      = 0;
+static __thread int failNumber = 0;                      // the call about a 'late' tenant that fails - of the request's thread
+static __thread int calls      = 0;
 
 static bool failsLate(const char* path)
 {
-  return (strstr(path, "/late") != NULL) && (++calls == failNumber);
+  return (failNumber != 0) && (strstr(path, "/late") != NULL) && (++calls == failNumber);
 }
 
 static DIR* opendirLate(const char* path)
