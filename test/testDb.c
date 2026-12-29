@@ -293,7 +293,8 @@ static int testMul(void)
 //
 int testPauseMs(void)
 {
-  return 30000 * testMul();
+  return 60000 * testMul();                              // one engage-or-clear wait at most (if the engage fails the store is not
+                                                         // paused, so the clear check returns at once), so this stays under the broker's alarm
 }
 
 
