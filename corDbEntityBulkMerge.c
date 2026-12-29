@@ -19,7 +19,7 @@
 
 #include <stddef.h>                                       // NULL
 #include <stdint.h>                                       // int64_t
-#include <string.h>                                       // strcmp
+#include <string.h>                                       // strcmp, memset
 
 #include "shared/geoMatch.h"                          // geoEntityValidateAttrs
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbEntityCopy, corDbEntityCopyFinish, corDbFullView
@@ -44,6 +44,57 @@
 #include "corDB/corDbStore.h"              // corDbEntities
 #include "corDB/corDbEntityMerge.h"        // corDbMergePrepare, corDbMergeApply, corDbMergedNames
 #include "corDB/corDbEntityBulkMerge.h"    // Own interface
+
+
+
+// -----------------------------------------------------------------------------
+//
+// firstSlots - firstV[k]: the first slot with the id of slot k, -1: it is the first (or has no id)
+//
+// An open-addressed table of the slots that came first, at most half full, in the request's memory. The hashes are compared before
+// the ids: a string compare is for ids that are equal, or as good as never. false: out of memory
+//
+static bool firstSlots(const char** idV, int* firstV, int n)
+{
+  unsigned int size = 4;
+
+  while (size < 2 * (unsigned int) n)
+    size *= 2;
+
+  int*          tableV = (int*)          corAlloc(&corRest.kalloc, sizeof(int)          * size);
+  unsigned int* hashV  = (unsigned int*) corAlloc(&corRest.kalloc, sizeof(unsigned int) * n);
+
+  if ((tableV == NULL) || (hashV == NULL))
+    return false;
+
+  memset(tableV, 0xFF, sizeof(int) * size);              // -1: free
+
+  for (int k = 0; k < n; k++)
+  {
+    firstV[k] = -1;
+
+    if (idV[k] == NULL)
+      continue;
+
+    unsigned int hash = 5381;                            // djb2
+
+    for (const char* cP = idV[k]; *cP != 0; cP++)
+      hash = hash * 33 + (unsigned char) *cP;
+
+    unsigned int ix = (hash ^ (hash >> 16)) & (size - 1);
+
+    while ((tableV[ix] != -1) && ((hashV[tableV[ix]] != hash) || (strcmp(idV[tableV[ix]], idV[k]) != 0)))
+      ix = (ix + 1) & (size - 1);
+
+    hashV[k] = hash;
+    if (tableV[ix] == -1)
+      tableV[ix] = k;
+    else
+      firstV[k] = tableV[ix];
+  }
+
+  return true;
+}
 
 
 
@@ -80,24 +131,20 @@ int corDbEntityBulkRetrieve(Tenant* tenantP, CorNode* fragmentsArr, CorNode** ta
   int*         firstV     = (int*)         corAlloc(&corRest.kalloc, sizeof(int)     * n);
   int64_t*     createdAtV = (int64_t*)     corAlloc(&corRest.kalloc, sizeof(int64_t) * n);
 
+  if ((idV == NULL) || (firstV == NULL) || (createdAtV == NULL))
+    return DB_ERR;
+
   int k = 0;
   for (CorNode* fragP = fragmentsArr->value.head; fragP != NULL; fragP = fragP->next, k++)
   {
     CorNode* idP = corTreeLookup(fragP, "id");
 
     idV[k]        = ((targetsV[k] == NULL) && (idP != NULL) && (idP->type == CorString)) ? idP->value.s : NULL;
-    firstV[k]     = -1;
     createdAtV[k] = 0;
-
-    for (int j = 0; (j < k) && (idV[k] != NULL); j++)
-    {
-      if ((idV[j] != NULL) && (strcmp(idV[j], idV[k]) == 0))
-      {
-        firstV[k] = j;
-        break;
-      }
-    }
   }
+
+  if (firstSlots(idV, firstV, n) == false)
+    return DB_ERR;
 
   //
   // Under the read lock: an id-index hop and a copy per id
