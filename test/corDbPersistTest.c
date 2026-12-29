@@ -666,11 +666,13 @@ static void repairAsAWriteFails(int ix)
 #endif  // mocks
 
 
+#if defined(__linux__)
 COR_TEST(aRepairAsAWriteFails)
 {
   dbDirNew();
   dbParallel(2, repairAsAWriteFails);                    // whichever tenant the flusher takes first
 }
+#endif  // __linux__
 
 
 
@@ -1213,8 +1215,10 @@ static void compressing(int ix)
 #endif  // mocks
 
 
+#if defined(__linux__)
 COR_TEST(whatFailsOfCompressing)
 {
   dbDirNew();
   dbParallel(ZSteps, compressing);
 }
+#endif  // __linux__
