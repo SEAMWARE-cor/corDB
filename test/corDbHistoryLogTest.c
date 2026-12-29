@@ -374,9 +374,6 @@ COR_TEST(theHistoryOnAFailingDisk)
 {
   dbDirNew();
   troeRegister(&troe);
-  dbParallelMax = 1;                                     // the pause here engages and clears on the broker's flusher thread (a sync of
-                                                         // the failing disk); run one broker at a time so that thread is not starved of
-                                                         // the CPU on a small, loaded CI runner - the wait for it is then milliseconds, not tens of seconds
   dbParallel(Steps, historyAnew);
 }
 
