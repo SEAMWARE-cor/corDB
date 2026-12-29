@@ -1130,6 +1130,11 @@ static void compressing(int ix)
   int       n = 6;
   long long len;
 
+#ifdef __OPTIMIZE__
+  if (ix == ZRead)                                       // glibc's fortified read(): not the mock's
+    return;
+#endif
+
   logNew();
   storeNew();
   segment(dbPath("db/_/log-000000.cor"), 1, 0, 3, false);
