@@ -128,7 +128,6 @@ typedef struct CorDbStore
   pthread_mutex_t       histMutex;
   struct CorDbHistItem* histQHead;
   struct CorDbHistItem* histQTail;
-  bool                  histDraining;                // a drain has taken the queue and is not through with it (corDbHistoryPending)
 
   //
   // A DROPPED store (corDbTenantDrop): emptied, its log dropped, and forgotten by its tenant - but not

@@ -378,7 +378,7 @@ void corDbStoreUnlock(CorDbStore** storePP)
   {
     pthread_rwlock_unlock(&(*storePP)->lock);
 
-    if (corDbHistoryPending(*storePP) == true)
+    if (corDbHistoryQueued(*storePP) == true)
       corDbHistoryDrain(*storePP);                   // the history this write enqueued - before the answer, so a read sees it
 
     corDbStoreKeep();

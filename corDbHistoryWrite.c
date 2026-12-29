@@ -234,8 +234,11 @@ static CorDbHistItem* itemNew(const char* id, const char* type, const char* attr
 //
 // enqueue - under the tenant's write lock: lock order is history order
 //
+static __thread CorDbStore* queuedIn = NULL;            // by this thread, since corDbHistoryQueued
+
 static void enqueue(CorDbStore* storeP, CorDbHistItem* itemP)
 {
+  queuedIn = storeP;
   pthread_mutex_lock(&storeP->histQMutex);
 
   if (storeP->histQTail != NULL)
@@ -245,6 +248,21 @@ static void enqueue(CorDbStore* storeP, CorDbHistItem* itemP)
   storeP->histQTail = itemP;
 
   pthread_mutex_unlock(&storeP->histQMutex);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbHistoryQueued -
+//
+bool corDbHistoryQueued(CorDbStore* storeP)
+{
+  if (queuedIn != storeP)
+    return false;
+
+  queuedIn = NULL;
+  return true;
 }
 
 
@@ -271,7 +289,6 @@ void corDbHistoryDrain(CorDbStore* storeP)
 
   pthread_mutex_lock(&storeP->histQMutex);
   CorDbHistItem* itemP = storeP->histQHead;
-  __atomic_store_n(&storeP->histDraining, true, __ATOMIC_RELEASE);   // before the queue is seen empty (corDbHistoryPending)
   __atomic_store_n(&storeP->histQHead, NULL, __ATOMIC_RELEASE);
   storeP->histQTail = NULL;
   pthread_mutex_unlock(&storeP->histQMutex);
@@ -320,7 +337,6 @@ void corDbHistoryDrain(CorDbStore* storeP)
     free(itemP);
   }
 
-  __atomic_store_n(&storeP->histDraining, false, __ATOMIC_RELEASE);
   pthread_mutex_unlock(&storeP->histMutex);
 }
 

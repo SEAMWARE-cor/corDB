@@ -42,15 +42,13 @@ extern void corDbHistoryDrain(CorDbStore* storeP);
 
 // -----------------------------------------------------------------------------
 //
-// corDbHistoryPending - is there history queued, or taken by a drain that is not through with it?
+// corDbHistoryQueued - did this thread queue history of the store since it last asked? (the call resets it)
 //
-// A write whose history another thread's drain took waits for that one (corDbHistoryDrain): until it is through, the
-// write's history is neither in the index nor in the log.
+// Then its write waits for the drain (corDbHistoryDrain), its own or another thread's that took what it queued: until that is
+// through, the write's history is neither in the index nor in the log. A thread that queued none - a reader - waits for nobody:
+// a temporal query holds histMutex for as long as it takes.
 //
-static inline bool corDbHistoryPending(CorDbStore* storeP)
-{
-  return (__atomic_load_n(&storeP->histQHead, __ATOMIC_ACQUIRE) != NULL) || __atomic_load_n(&storeP->histDraining, __ATOMIC_ACQUIRE);
-}
+extern bool corDbHistoryQueued(CorDbStore* storeP);
 
 
 
