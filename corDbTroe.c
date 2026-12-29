@@ -460,7 +460,7 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
 
   int  lastN    = (fP != NULL) ? fP->lastN   : 0;
   int  firstN   = (fP != NULL) ? fP->firstN  : 0;
-  int  offsetN  = (fP != NULL) ? fP->offsetN : 0;
+  int64_t offsetN = (fP != NULL) ? fP->offsetN : 0;        // 64 bits: any int is a valid offsetN, and it is added to
   int  cap      = ((fP != NULL) && (fP->instanceCap > 0)) ? fP->instanceCap : corDbTroeInstanceCap;
   int  page     = (lastN > 0) ? lastN : ((firstN > 0) ? firstN : cap);
   bool backward = (lastN > 0);
@@ -544,11 +544,11 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
       if (p1 - p0 > offsetN + page)
         more = true;
 
-      int on = p1 - (p0 + offsetN);                      // on the page: after offsetN, at most `page`
+      int64_t on = p1 - (p0 + offsetN);                  // on the page: after offsetN, at most `page`
       if (on > page)
         on = page;
       if (on > deepest)
-        deepest = on;
+        deepest = (int) on;
 
       p0 = p1;
     }
@@ -575,8 +575,8 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
       {
         for (int p0 = 0; p0 < apV[a].picks; )
         {
-          int p1   = groupEnd(apV[a].pickV, apV[a].picks, p0);
-          int from = p0 + offsetN;
+          int     p1   = groupEnd(apV[a].pickV, apV[a].picks, p0);
+          int64_t from = p0 + offsetN;
 
           for (int r = 0; (r < deepest) && (from + r < p1); r++)
             rankV[r] += apV[a].pickV[from + r].iP->bodyLen;
@@ -637,11 +637,11 @@ static CorNode* temporalEntity(CorDbHistEntity* eP, TroeQueryFilter* fP, TroeRan
 
     for (int p0 = 0; p0 < picks; )
     {
-      int p1   = groupEnd(pickV, picks, p0);
-      int from = p0 + offsetN;
-      int to   = (from + page < p1) ? from + page : p1;
+      int     p1   = groupEnd(pickV, picks, p0);
+      int64_t from = p0 + offsetN;
+      int64_t to   = (from + page < p1) ? from + page : p1;
 
-      for (int p = from; p < to; p++)
+      for (int64_t p = from; p < to; p++)
       {
         CorNode* instP = corDbHistoryInstanceDecode(pickV[p].iP, kaP);
 
@@ -1213,7 +1213,9 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
   if (fP->count)
     rangeP->entityCount = sels;
 
-  rangeP->moreEntities = (sels > offset + limit);
+  int64_t end = (int64_t) offset + limit;              // 64 bits: each may be any int
+
+  rangeP->moreEntities = (sels > end);
 
   //
   // The byte budget (TroeQueryFilter.maxBytes): each entity whole or not at all, in the page's order -
@@ -1228,7 +1230,7 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
   budget = fP->maxBytes;
 #endif
 
-  for (int i = offset; (i < sels) && (i < offset + limit); i++)
+  for (int i = offset; (i < sels) && (i < end); i++)
   {
     int      outcome   = TEMPORAL_FITS;
     int64_t  bytes     = 0;
@@ -1249,7 +1251,7 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
     {
       fP->budgetHit     = true;
       fP->budgetFetched = i - offset + 1;
-      if ((i + 1 < sels) && (i + 1 < offset + limit))
+      if ((i + 1 < sels) && (i + 1 < end))
         rangeP->moreEntities = true;
       corTreeChildAdd(*resultPP, entityP);
       break;

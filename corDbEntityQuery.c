@@ -145,6 +145,9 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
   //
   int needed = dbEntityQueryNeeded(filterP);
 
+  if (needed < 0)                                      // offset + limit is more than an int holds
+    needed = 0;
+
   //
   // Size the candidate array. When the answer is bounded this is the bound, and
   // the walk that used to count the whole store to size it is not needed either
@@ -195,8 +198,13 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 #endif
     for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next) total++;
   }
-  else
+  else if (needed <= 1000)
     total = needed;
+  else                                                 // a far page: no more of them than there are entities
+  {
+    for (CorNode* eP = entities->value.head; (eP != NULL) && (total < needed); eP = eP->next)
+      ++total;
+  }
 
   DbEntityQueryCand* cands = (DbEntityQueryCand*) corAlloc(&corRest.kalloc, sizeof(DbEntityQueryCand) * (total > 0 ? total : 1));
   int                nCand = 0;
