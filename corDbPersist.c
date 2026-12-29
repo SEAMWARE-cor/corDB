@@ -2210,10 +2210,19 @@ static bool repair(void)
     if (passedBy(pP))
       continue;
 
-    if (__atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE) == true)
+    //
+    // Under 'mutex': an append that fails begins the pause and then marks its log, holding it. Read without, the mark could be
+    // missed - and the pause ended with a log that no repair wrote anew
+    //
+    pthread_mutex_lock(&pP->mutex);
+    bool failed     = __atomic_load_n(&pP->failed, __ATOMIC_ACQUIRE);
+    bool histFailed = __atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&pP->mutex);
+
+    if (histFailed)
       ok = histRewrite(pP);
 
-    if (ok && (__atomic_load_n(&pP->failed, __ATOMIC_ACQUIRE) == true))
+    if (ok && failed)
     {
       uint64_t gen = __atomic_load_n(&pauseGen, __ATOMIC_ACQUIRE);
       uint64_t seq = 0;
