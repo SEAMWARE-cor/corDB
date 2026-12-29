@@ -1176,7 +1176,7 @@ static void flushLocked(CorDbPersist* pP)
   unsigned long long every = (unsigned long long) corDbSnapshotEvery * 1024 * 1024;
 
   if ((pP->snapshotting == false) && (pP->sinceSnapBytes >= every) && (pP->sinceSnapBytes >= pP->lastSnapBytes))
-    pP->snapshotDue = true;
+    __atomic_store_n(&pP->snapshotDue, true, __ATOMIC_RELAXED);
 
   if (ok && histOk)
     __atomic_store_n(&pP->syncedSeq, last, __ATOMIC_RELEASE);
@@ -1551,7 +1551,7 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
   ok                  = segRoll(pP, &pP->log, "log", 0);
   n                   = pP->log.n;
   seq                 = pP->seq;
-  pP->snapshotDue     = false;
+  __atomic_store_n(&pP->snapshotDue, false, __ATOMIC_RELAXED);
 
   if (ok)
   {
@@ -1770,7 +1770,7 @@ static void flushAll(void)
   bool due = false;
 
   for (CorDbPersist* pP = headP; pP != NULL; pP = walkNext(pP))
-    due = due || (pP->snapshotDue && (passedBy(pP) == false));
+    due = due || (__atomic_load_n(&pP->snapshotDue, __ATOMIC_RELAXED) && (passedBy(pP) == false));
 
   pthread_mutex_lock(&flushMutex);
   CorDbPersist* deadP = walkEnd();
@@ -2332,7 +2332,7 @@ static void* snapshotter(void* unused)
 
     for (CorDbPersist* pP = headP; pP != NULL; pP = walkNext(pP))
     {
-      if ((pP->snapshotDue) && (passedBy(pP) == false))
+      if (__atomic_load_n(&pP->snapshotDue, __ATOMIC_RELAXED) && (passedBy(pP) == false))
         snapshot(pP, NULL);                            // claims it, or passes it by - see snapshot()
     }
 
@@ -3742,13 +3742,19 @@ int corDbPersistPreAddAttrs(CorDbPre* preP, CorNode* entityP, const char** names
 //
 void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
 {
-  if ((pP == NULL) || (pP->hist.fd < 0))
+  if (pP == NULL)
     return;
 
   uint32_t crc = corCrc32c(0, body, bodyLen);
   uint64_t t   = nowNs();
 
   pthread_mutex_lock(&pP->mutex);
+
+  if (pP->hist.fd < 0)                                 // no history log: looked at under 'mutex', a roll replaces the segment
+  {
+    pthread_mutex_unlock(&pP->mutex);
+    return;
+  }
 
   pP->histBuf.len = 0;
   if (corDbLogAppendEncoded(&pP->histBuf, CorDbLogHistInstance, pP->histSeq + 1, t, body, bodyLen, crc) == false)
