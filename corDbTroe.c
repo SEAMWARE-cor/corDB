@@ -727,7 +727,7 @@ static int corDbTroeRetrieve(Tenant* tenantP, const char* entityId, TroeQueryFil
   *resultPP = NULL;
 
   if (storeP == NULL)
-    return TROE_NOT_FOUND;
+    return TROE_ERR;                                     // the tenant's store does not open: not known whether the entity is there
 
   int              rc = TROE_NOT_FOUND;
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, entityId, NULL, false);
@@ -1189,9 +1189,7 @@ static int corDbTroeQuery(Tenant* tenantP, TroeQueryFilter* fP, CorNode** result
   {
     if (patternP != NULL)
       regfree(patternP);
-    if (fP->count)
-      rangeP->entityCount = 0;
-    return TROE_OK;
+    return TROE_ERR;
   }
 
   CorDbHistory*     hP   = storeP->historyP;

@@ -304,7 +304,7 @@ int corDbTimepointRetrieve(Tenant* tenantP, const char* entityId, uint64_t atNs,
   *entityPP = NULL;
 
   if (storeP == NULL)
-    return TROE_NOT_FOUND;
+    return TROE_ERR;
 
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, entityId, NULL, false);
 
