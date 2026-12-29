@@ -59,7 +59,7 @@ static void historyTo(void* path)
 //
 // The steps of writing it anew, each of which fails once
 //
-typedef enum Step { StepNone, StepOpen, StepWrite, StepSync, StepRename, StepDir, StepReopen, StepMemory, StepTruncate, StepMap, StepStat, StepLate, Steps } Step;
+typedef enum Step { StepNone, StepOpen, StepWrite, StepSync, StepRename, StepDir, StepReopen, StepMemory, StepTruncate, StepMap, StepStat, StepLate, Steps, StepAllocation } Step;
 
 static Step step;
 static int  failed      = 0;                             // how often it did
@@ -196,6 +196,30 @@ static int fstatHist(int fd, struct stat* sP)
   }
   return __real_fstat(fd, sP);
 }
+#endif  // mocks
+
+
+//
+// Of writing it anew, one allocation refused
+//
+static __thread int  repairing = 0;                      // this thread writes the history anew: its allocations
+static int           refuseAt  = 0;
+
+#if defined(__linux__)    // mocks
+static bool refusedNow(void)
+{
+  return (repairing > 0) && (repairing++ == refuseAt) && (__atomic_fetch_add(&failed, 1, __ATOMIC_SEQ_CST) == 0);
+}
+
+static void* mallocAnew(size_t size)
+{
+  if ((size == 64 * 1024) && (armed == true))            // its first
+    repairing = 1;
+  return refusedNow() ? NULL : __real_malloc(size);
+}
+
+static void* reallocAnew(void* p, size_t size)     { return refusedNow() ? NULL : __real_realloc(p, size); }
+static void* callocAnew(size_t n, size_t size)     { return refusedNow() ? NULL : __real_calloc(n, size);  }
 
 static void mocksOn(void)
 {
@@ -205,7 +229,9 @@ static void mocksOn(void)
   writeMock     = writeHist;
   renameMock    = renameHist;
   fsyncMock     = fsyncDir;
-  mallocMock    = mallocHist;
+  mallocMock    = (step == StepAllocation) ? mallocAnew  : mallocHist;
+  reallocMock   = (step == StepAllocation) ? reallocAnew : __real_realloc;
+  callocMock    = (step == StepAllocation) ? callocAnew  : __real_calloc;
   ftruncateMock = ftruncateHist;
   mmapMock      = mmapHist;
 }
@@ -315,6 +341,34 @@ static void historyAnew(int ix)
   }
   free(n);
 }
+
+// -----------------------------------------------------------------------------
+//
+// The history written anew with one allocation of it refused, each in turn: not written - the next try, a second later, writes it
+//
+static void withoutMemory(int ix)
+{
+  logNew();
+  step     = StepAllocation;
+  refuseAt = 1 + ix;
+
+  corDbHistoryOn = false;
+  COR_CHECK_INT(dbRun(DbClose, withoutHistory, NULL), DbRanOk);
+  corDbHistoryOn = true;
+  COR_CHECK_INT(dbRun(DbCrash, repairedLife, NULL), DbRanOk);
+  COR_CHECK_INT(dbRun(DbCrash, historyTo, (void*) dbPath("after")), DbRanOk);
+  if (COR_CHECK(dumpsEqual(dbPath("after"), dbPath("before"))) == false)
+    printf("  allocation %d\n", refuseAt);
+}
+
+COR_TEST(theHistoryAnewWithoutMemory)
+{
+  dbDirNew();
+  troeRegister(&troe);
+  dbParallel(8, withoutMemory);
+}
+
+
 
 COR_TEST(theHistoryOnAFailingDisk)
 {

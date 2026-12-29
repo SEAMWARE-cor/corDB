@@ -9,6 +9,7 @@
 // A disk that fails, and a machine that loses its power. What was acknowledged is there after a new start - whatever failed -
 // and what was not does not keep the store from starting.
 //
+#if defined(__linux__)    // all of it is mocks
 #include <errno.h>                                       // EIO
 #include <fcntl.h>                                       // O_CREAT
 #include <pthread.h>                                     // pthread_mutex_t
@@ -756,3 +757,4 @@ COR_TEST(powerCut)                 { dbDirNew(); dbParallel(testStep() > 10 ? 3 
 COR_TEST(failuresAndAPowerCut)     { dbDirNew(); seedFrom = 0; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }
 COR_TEST(failuresAndAPowerCut2)    { dbDirNew(); seedFrom = 8; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }
 COR_TEST(failuresAndAPowerCut3)    { dbDirNew(); seedFrom = 16; dbParallel(testStep() > 10 ? 2 : 8, powerFailSeed); }
+#endif  // __linux__

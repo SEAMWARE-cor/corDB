@@ -20,6 +20,9 @@
 #include "corNgsild/ldQParse.h"                          // ldQParseStored
 #include "corNgsild/ldSysTimestamp.h"                    // ldSysTimestampToIso
 #include "corNgsild/ldTypes.h"                           // LdAttrLanguageProperty
+#include "corNgsild/ldEntityMatch.h"                     // ldEntitySelectorsCompile
+#include "corNgsild/LdEntitySelector.h"                  // LdEntitySelector
+#include "corNgsild/LdTypeExpr.h"                        // LdTypeExpr
 #include "corRest/CorRestState.h"                        // corRest
 #include "corTree/corTreeBuilder.h"                      // corTreeArray
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
@@ -751,7 +754,33 @@ static void theQueries(void* argP)
   filter.idPattern = "[29]$";
   COR_CHECK_STR(ids(queryTree(&filter)), "urn:e:2 urn:e:9");
 
+  //
+  // Selectors: one of them matches, on the id or its pattern, and on a type - the entity's types as they are
+  //
+  char*            sel0V[]     = { "urn:e:1", "urn:e:2", NULL };
+  char*            bothV[]     = { "Room", "Hall", NULL };
+  LdTypeGroup      groupV[]    = { { &bothV[1], 1 }, { (char*[]) { "Room", NULL }, 1 }, { bothV, 2 } };
+  LdTypeExpr       exprV[]     = { { &groupV[0], 1, true }, { &groupV[1], 1, true }, { &groupV[2], 1, false } };
+  LdEntitySelector selectorV[] =
+  {
+    { .idV       = sel0V,    .typeExpr = &exprV[0] },
+    { .idPattern = "[39]$",  .typeExpr = &exprV[1] },
+    { .idPattern = "[0-5]$", .typeExpr = &exprV[2] }                          // Room and Hall
+  };
+
+  COR_CHECK(ldEntitySelectorsCompile(selectorV, 3));
+  filter               = filterNew();
+  filter.selectorV     = selectorV;
+  filter.selectorCount = 3;
+  COR_CHECK_STR(ids(queryTree(&filter)), "urn:e:2 urn:e:3 urn:e:9");
+  filter.selectorCount = 1;
+  COR_CHECK_STR(ids(queryTree(&filter)), "urn:e:2");
+  filter.selectorV     = &selectorV[2];
+  COR_CHECK_STR(ids(queryTree(&filter)), "");
+  ldEntitySelectorsRelease(selectorV, 3);
+
   CorNode* noneP   = NULL;
+  filter           = filterNew();
   filter.idPattern = "[";
   COR_CHECK_INT(troe.entityTemporalQuery(&tenant0, &filter, &noneP, &range), TROE_ERR);
   filter.idPattern     = NULL;

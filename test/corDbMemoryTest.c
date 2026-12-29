@@ -11,6 +11,7 @@
 //
 #if defined(__linux__)
 #include <errno.h>                                       // errno, ENOMEM
+#include <fcntl.h>                                       // O_CREAT
 #include <stdbool.h>                                     // bool
 #include <stdio.h>                                       // printf
 #include <stdlib.h>                                      // free
@@ -112,29 +113,31 @@ static void merges(Work* wP)
   }
 }
 
-static int create(Work* wP)        { return db.entityCreate(&tenant0, "urn:E:9", wP->treeP); }
-static int replace(Work* wP)       { CorNode* oldP = NULL; return db.entityReplace(&tenant0, "urn:E:2", wP->treeP, &oldP); }
-static int attrsSet(Work* wP)      { return db.entityAttrsSet(&tenant0, "urn:E:2", wP->treeP, true, corRest.requestStartTime, &wP->reportV[0]); }
-static int changesApply(Work* wP)  { return db.entityChangesApply(&tenant0, "urn:E:2", wP->mergedV[0], &wP->reportV[0]); }
-static int delete(Work* wP)        { (void) wP; return db.entityDelete(&tenant0, "urn:E:1"); }
-static int bulkCreate(Work* wP)    { return db.entityBulkCreate(&tenant0, wP->treeP, wP->resultsV); }
-static int bulkUpdate(Work* wP)    { return db.entityBulkUpdate(&tenant0, wP->treeP, wP->resultsV); }
-static int bulkApply(Work* wP)     { return db.entityBulkChangesApply(&tenant0, wP->treeP, wP->mergedV, wP->reportV, wP->resultsV); }
-static int bulkDelete(Work* wP)    { const char* idV[] = { "urn:E:3", "urn:E:7", "urn:E:1" }; return db.entityBulkDelete(&tenant0, idV, 3, wP->resultsV, wP->mergedV); }
+static Tenant* atP = &tenant0;                            // the tenant of the functions
 
-static int subCreate(Work* wP)     { return db.subscriptionCreate(&tenant0, "urn:S:1", wP->treeP); }
-static int subUpdate(Work* wP)     { return db.subscriptionUpdate(&tenant0, "urn:S:0", wP->treeP); }
-static int subReplace(Work* wP)    { return db.subscriptionReplace(&tenant0, "urn:S:0", wP->treeP); }
-static int subDelete(Work* wP)     { (void) wP; return db.subscriptionDelete(&tenant0, "urn:S:0"); }
-static int subStats(Work* wP)      { (void) wP; return db.subscriptionStatsFlush(&tenant0, "urn:S:0", 1, 2, 3, 4, 5); }
-static int regCreate(Work* wP)     { return db.registrationCreate(&tenant0, "urn:S:1", wP->treeP); }
-static int regUpdate(Work* wP)     { return db.registrationUpdate(&tenant0, "urn:R:0", wP->treeP); }
-static int regDelete(Work* wP)     { (void) wP; return db.registrationDelete(&tenant0, "urn:R:0"); }
-static int regStats(Work* wP)      { (void) wP; return db.registrationStatsFlush(&tenant0, "urn:R:0", 1, 2, 3, 4, 5); }
-static int docCreate(Work* wP)     { return db.docCreate(&tenant0, "places", "urn:S:1", wP->treeP); }
-static int docReplace(Work* wP)    { return db.docReplace(&tenant0, "goals", "urn:G:0", wP->treeP); }
-static int docMerge(Work* wP)      { return corDbDocMerge(&tenant0, "goals", "urn:G:0", wP->treeP); }
-static int docDelete(Work* wP)     { (void) wP; return db.docDelete(&tenant0, "goals", "urn:G:0"); }
+static int create(Work* wP)        { return db.entityCreate(atP, "urn:E:9", wP->treeP); }
+static int replace(Work* wP)       { CorNode* oldP = NULL; return db.entityReplace(atP, "urn:E:2", wP->treeP, &oldP); }
+static int attrsSet(Work* wP)      { return db.entityAttrsSet(atP, "urn:E:2", wP->treeP, true, corRest.requestStartTime, &wP->reportV[0]); }
+static int changesApply(Work* wP)  { return db.entityChangesApply(atP, "urn:E:2", wP->mergedV[0], &wP->reportV[0]); }
+static int delete(Work* wP)        { (void) wP; return db.entityDelete(atP, "urn:E:1"); }
+static int bulkCreate(Work* wP)    { return db.entityBulkCreate(atP, wP->treeP, wP->resultsV); }
+static int bulkUpdate(Work* wP)    { return db.entityBulkUpdate(atP, wP->treeP, wP->resultsV); }
+static int bulkApply(Work* wP)     { return db.entityBulkChangesApply(atP, wP->treeP, wP->mergedV, wP->reportV, wP->resultsV); }
+static int bulkDelete(Work* wP)    { const char* idV[] = { "urn:E:3", "urn:E:7", "urn:E:1" }; return db.entityBulkDelete(atP, idV, 3, wP->resultsV, wP->mergedV); }
+
+static int subCreate(Work* wP)     { return db.subscriptionCreate(atP, "urn:S:1", wP->treeP); }
+static int subUpdate(Work* wP)     { return db.subscriptionUpdate(atP, "urn:S:0", wP->treeP); }
+static int subReplace(Work* wP)    { return db.subscriptionReplace(atP, "urn:S:0", wP->treeP); }
+static int subDelete(Work* wP)     { (void) wP; return db.subscriptionDelete(atP, "urn:S:0"); }
+static int subStats(Work* wP)      { (void) wP; return db.subscriptionStatsFlush(atP, "urn:S:0", 1, 2, 3, 4, 5); }
+static int regCreate(Work* wP)     { return db.registrationCreate(atP, "urn:S:1", wP->treeP); }
+static int regUpdate(Work* wP)     { return db.registrationUpdate(atP, "urn:R:0", wP->treeP); }
+static int regDelete(Work* wP)     { (void) wP; return db.registrationDelete(atP, "urn:R:0"); }
+static int regStats(Work* wP)      { (void) wP; return db.registrationStatsFlush(atP, "urn:R:0", 1, 2, 3, 4, 5); }
+static int docCreate(Work* wP)     { return db.docCreate(atP, "places", "urn:S:1", wP->treeP); }
+static int docReplace(Work* wP)    { return db.docReplace(atP, "goals", "urn:G:0", wP->treeP); }
+static int docMerge(Work* wP)      { return corDbDocMerge(atP, "goals", "urn:G:0", wP->treeP); }
+static int docDelete(Work* wP)     { (void) wP; return db.docDelete(atP, "goals", "urn:G:0"); }
 
 static struct Function
 {
@@ -521,6 +524,7 @@ COR_TEST(noMemoryForAWriteWithHistory)
   dbParallel(9, refusalsWithHistory);                    // the functions that write entities
 }
 
+#if defined(__linux__)    // mocks
 COR_TEST(noMemoryForAWrite)
 {
   for (int ix = 0; ix < FUNCTIONS; ix++)
@@ -530,3 +534,229 @@ COR_TEST(noMemoryForAWrite)
   dbParallel(FUNCTIONS, refusals);
 }
 #endif  // __linux__
+
+
+// -----------------------------------------------------------------------------
+//
+// Every write while the store is paused: refused, with the pause's 503, and nothing changed
+//
+static int fallocateNever(int fd, off_t from, off_t len)   { (void) fd; (void) from; (void) len; return ENOSPC; }
+
+static void allRefused(void* arg)
+{
+  (void) arg;
+
+  storeFill();
+  posix_fallocateMock = fallocateNever;
+
+  char* pad = malloc(9 * 1024 * 1024 + 1);               // more than there is ahead: this write pauses it, if the flusher has not
+  memset(pad, 'x', 9 * 1024 * 1024);
+  pad[9 * 1024 * 1024] = 0;
+  entityPut(&tenant0, "{'id':'urn:big','type':'Pad','pad':{'type':'Property','value':'%s'}}", pad);
+  COR_CHECK_INT(corRest.out.lateStatus, 503);
+  free(pad);
+  COR_CHECK(db.paused(NULL, 0, NULL));
+
+  char* before = dbDump(&tenant0);
+
+  for (int ix = 0; ix < FUNCTIONS; ix++)
+  {
+    Work work;
+
+    request();
+    memset(&work, 0, sizeof(work));
+    if (functionV[ix].prepare != NULL)
+      functionV[ix].prepare(&work);
+
+    if (!COR_CHECK_INT(functionV[ix].function(&work), DB_ERR) || !COR_CHECK_INT(corRest.out.lateStatus, 503))
+      printf("  %s\n", functionV[ix].name);
+  }
+
+  request();
+  COR_CHECK_INT(troe.entityTemporalCreate(&tenant0, json("{'id':'urn:E:1','type':'T','p':{'type':'Property','value':1}}")), TROE_ERR);
+  COR_CHECK_INT(corRest.out.lateStatus, 503);
+  request();
+  COR_CHECK(troe.entityTemporalDelete(&tenant0, "urn:E:1") != TROE_OK);
+  COR_CHECK_INT(corRest.out.lateStatus, 503);
+
+  char* after = dbDump(&tenant0);
+  COR_CHECK_STR(after, before);
+  free(after);
+  free(before);
+}
+
+COR_TEST(noWriteWhilePaused)
+{
+  dbDirNew();
+  troeRegister(&troe);
+  COR_CHECK_INT(dbRun(DbCrash, allRefused, NULL), DbRanOk);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// A tenant that was released, and whose log cannot be opened again: an error, for every write and every read - not an empty store
+//
+static int openNot(const char* path, int flags, int mode)
+{
+  if ((strstr(path, "closed") == NULL) || ((flags & O_CREAT) == 0))
+    return __real_open(path, flags, mode);
+
+  errno = EMFILE;
+  return -1;
+}
+
+static void withoutStore(void* arg)
+{
+  (void) arg;
+
+  storeFill();
+  Tenant* closedP = tenantGetOrCreate("closed");
+
+  COR_CHECK_INT(entityPut(closedP, "{'id':'urn:E:1','type':'Room'}"), DB_OK);
+  COR_CHECK_INT(db.tenantRelease(closedP), DB_OK);
+  openMock = openNot;
+
+  for (int ix = 0; ix < FUNCTIONS; ix++)
+  {
+    Work work;
+
+    request();
+    memset(&work, 0, sizeof(work));
+    atP = &tenant0;
+    if (functionV[ix].prepare != NULL)
+      functionV[ix].prepare(&work);
+
+    atP = closedP;
+    if (!COR_CHECK_INT(functionV[ix].function(&work), DB_ERR) || !COR_CHECK_INT(corRest.out.lateStatus, 503))
+      printf("  %s\n", functionV[ix].name);
+  }
+
+  DbQueryFilter   filter    = { 0 };
+  TroeQueryFilter temporal  = { 0 };
+  TroeRangeInfo   range     = { 0 };
+  CorNode*        nodeP     = NULL;
+
+  request();
+  filter.limit          = 10;
+  temporal.timeproperty = "modifiedAt";
+  COR_CHECK_INT(db.entityRetrieve(atP, "urn:E:1", &nodeP),                    DB_ERR);
+  COR_CHECK_INT(db.entityQuery(atP, &filter, &nodeP),                         DB_ERR);
+  COR_CHECK_INT(db.typeList(atP, true, &nodeP),                               DB_ERR);
+  COR_CHECK_INT(db.attrList(atP, true, &nodeP),                               DB_ERR);
+  COR_CHECK_INT(db.subscriptionRetrieve(atP, "urn:S:0", &nodeP),              DB_ERR);
+  COR_CHECK_INT(db.subscriptionQuery(atP, 10, 0, &nodeP),                    DB_ERR);
+  COR_CHECK_INT(db.registrationRetrieve(atP, "urn:R:0", &nodeP),              DB_ERR);
+  COR_CHECK_INT(db.registrationQuery(atP, 10, 0, &nodeP),                    DB_ERR);
+  COR_CHECK_INT(db.docRetrieve(atP, "goals", "urn:G:0", &nodeP),              DB_ERR);
+  COR_CHECK_INT(db.docQuery(atP, "goals", &nodeP),                            DB_ERR);
+  COR_CHECK_INT(troe.entityTemporalRetrieve(atP, "urn:E:1", &temporal, &nodeP, &range), TROE_ERR);
+  COR_CHECK_INT(troe.entityTemporalQuery(atP, &temporal, &nodeP, &range),     TROE_ERR);
+  COR_CHECK_INT(troe.entityAtRetrieve(atP, "urn:E:1", 1000, TROE_AT_MODIFIED, &nodeP),  TROE_ERR);
+
+  openMock = NULL;                                       // it can again, and all of it is there
+  COR_CHECK_INT(db.entityRetrieve(atP, "urn:E:1", &nodeP), DB_OK);
+}
+
+COR_TEST(aTenantWithoutItsStore)
+{
+  dbDirNew();
+  troeRegister(&troe);
+  COR_CHECK_INT(dbRun(DbCrash, withoutStore, NULL), DbRanOk);
+}
+
+
+// -----------------------------------------------------------------------------
+//
+// Many documents, now and then an allocation refused: what is there is what was said to be - by an index, without one, or by
+// one built again
+//
+static __thread bool now = false;                        // refusing, one in 'oneIn'
+static __thread int  oneIn;
+
+static bool nowAndThen(void)                       { return now && (rnd(oneIn) == 0); }
+static void* mallocNow(size_t size)                { return nowAndThen() ? NULL : __real_malloc(size);     }
+static void* callocNow(size_t n, size_t size)      { return nowAndThen() ? NULL : __real_calloc(n, size);  }
+static void* reallocNow(void* p, size_t size)      { return nowAndThen() ? NULL : __real_realloc(p, size); }
+
+enum { Docs = 6000 };                                    // the index grows twice, or is built that big
+static char isThere[Docs + 1];
+
+static void manyDocuments(int seed)
+{
+  int ids = 0;
+  int refusedN = 0;
+  int ops = Docs / ((testStep() > 3) ? 10 : 1);
+
+  setenv("COR_TREE_HEAP", "malloc", 1);
+  if (!COR_CHECK(dbInitHere()))
+    return;
+
+  rndSeed(seed + 1);
+  mallocMock  = mallocNow;
+  callocMock  = callocNow;
+  reallocMock = reallocNow;
+
+  while (ids < ops)
+  {
+    int  what = rnd(10);
+    int  ix   = (what < 6) ? ids++ : rnd(ids + 1);
+    char id[20];
+    int  r;
+
+    snprintf(id, sizeof(id), "urn:D:%d", ix);
+    request();
+    CorNode* docP = json("{'id':'%s','n':%d}", id, ix);
+    corAlloc(corRest.kallocP, 100000);
+
+    oneIn = 3 + seed * 20;
+    now   = (seed != 0);
+    if (what < 6)
+      r = db.docCreate(&tenant0, "goals", id, docP);
+    else if (what < 8)
+      r = db.docDelete(&tenant0, "goals", id);
+    else
+      r = db.docReplace(&tenant0, "goals", id, docP);
+    now = false;
+
+    if (r == DB_OK)
+      isThere[ix] = (what < 6) ? 1 : ((what < 8) ? 0 : 1);
+    else if (r == DB_ERR)
+      ++refusedN;
+    else if (!COR_CHECK_INT(r, DB_NOT_FOUND) || !COR_CHECK_INT(isThere[ix], 0))
+      return;
+
+    int      at     = rnd(ids + 1);
+    CorNode* foundP = NULL;
+
+    request();
+    snprintf(id, sizeof(id), "urn:D:%d", at);
+    if (!COR_CHECK_INT(db.docRetrieve(&tenant0, "goals", id, &foundP), isThere[at] ? DB_OK : DB_NOT_FOUND))
+    {
+      printf("  seed %d, %d documents made, %s\n", seed, ids, id);
+      return;
+    }
+  }
+
+  COR_CHECK((refusedN > 0) == (seed != 0));
+
+  for (int ix = 0; ix < ids; ix++)
+  {
+    CorNode* foundP = NULL;
+    char     id[20];
+
+    request();
+    snprintf(id, sizeof(id), "urn:D:%d", ix);
+    if (!COR_CHECK_INT(db.docRetrieve(&tenant0, "goals", id, &foundP), isThere[ix] ? DB_OK : DB_NOT_FOUND))
+      return;
+  }
+  db.close();
+}
+
+COR_TEST(manyDocumentsWithoutMemory)
+{
+  dbDirNew();
+  dbParallel(6, manyDocuments);
+}
+#endif  // mocks

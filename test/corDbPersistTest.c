@@ -1009,3 +1009,207 @@ COR_TEST(noLogNoTenant)
   COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRanOk);
 }
 #endif  // mocks
+
+
+// -----------------------------------------------------------------------------
+//
+// --dbCompress, and what can fail of it: a finished segment stays as it was, and nothing is lost
+//
+enum { ZOk, ZWrite, ZSync, ZRename, ZRead, ZOpen, ZBuffer, ZFrame, ZQueue, ZLibrary, ZUnpack, ZNewest, ZSteps };
+
+#if defined(__linux__)    // mocks
+static int  zStep;
+static int  zFailed;
+static bool zThere;                                      // a compressed segment is in the store
+static int  zNewestOpen;                                 // its open by number refused
+
+static bool zNow(int step)
+{
+  return (zStep == step) && (__atomic_add_fetch(&zFailed, 1, __ATOMIC_SEQ_CST) == 1);
+}
+
+static ssize_t writeZ(int fd, const void* buf, size_t n)
+{
+  if ((n >= 4) && (memcmp(buf, "\x28\xB5\x2F\xFD", 4) == 0) && zNow(ZWrite))
+  {
+    errno = ENOSPC;
+    return -1;
+  }
+  return __real_write(fd, buf, n);
+}
+
+static int   ztmpFd = -1;
+static int   openZ(const char* path, int flags, int mode)
+{
+  size_t len  = strlen(path);
+  bool   tmp  = (len > 5) && (strcmp(&path[len - 5], ".ztmp") == 0);
+
+  if ((tmp && zNow(ZOpen)) || ((zStep == ZNewest) && zThere && (strstr(path, "log-000000.cor") != NULL) && (__atomic_add_fetch(&zFailed, 1, __ATOMIC_SEQ_CST) == zNewestOpen)))
+  {
+    errno = EMFILE;
+    return -1;
+  }
+
+  int fd = __real_open(path, flags, mode);
+  if (tmp)
+    __atomic_store_n(&ztmpFd, fd, __ATOMIC_RELEASE);
+  return fd;
+}
+
+static int fdatasyncZ(int fd)
+{
+  if ((fd == __atomic_load_n(&ztmpFd, __ATOMIC_ACQUIRE)) && zNow(ZSync))
+  {
+    errno = EIO;
+    return -1;
+  }
+  return __real_fdatasync(fd);
+}
+
+static int renameZ(const char* from, const char* to)
+{
+  if ((strstr(from, ".ztmp") != NULL) && zNow(ZRename))
+  {
+    errno = EIO;
+    return -1;
+  }
+  return __real_rename(from, to);
+}
+
+static ssize_t readZ(int fd, void* buf, size_t n)
+{
+  if ((n == 64 * 1024 * 1024) && zNow(ZRead))
+  {
+    errno = EIO;
+    return -1;
+  }
+  return __real_read(fd, buf, n);
+}
+
+static __thread int afterBuffer = 0;
+static void* mallocZ(size_t n)
+{
+  if (n == 64 * 1024 * 1024)
+  {
+    afterBuffer = 1;
+    if (zNow(ZBuffer))
+      return NULL;
+  }
+  else if ((afterBuffer == 1) && (n > 100) && zNow(ZFrame))
+    return NULL;
+  else if (zThere && (n == (size_t) zFailed) && (zStep == ZUnpack))
+    return NULL;
+  return __real_malloc(n);
+}
+
+static void* reallocZ(void* p, size_t n)
+{
+  if ((p == NULL) && (n > 16000) && (n < 20000) && zNow(ZQueue))
+    return NULL;
+  return __real_realloc(p, n);
+}
+
+static void* noDlopen(const char* file, int mode)  { (void) file; (void) mode; return NULL; }
+
+static void untilCompressed(void* arg)
+{
+  countIs(arg);
+  for (int ms = 0; (ms < 5000) && !logHas("compressed: ") && !logHas("it stays as it is") && !((zStep == ZQueue) && (zFailed > 0)); ms += 10)
+    msSleep(10);
+}
+
+static void oneMore(void* arg)
+{
+  (void) arg;
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:more','type':'Room'}"), DB_OK);
+  COR_CHECK_INT(corRest.out.lateStatus, 0);
+}
+
+static void compressing(int ix)
+{
+  int       n = 6;
+  long long len;
+
+  logNew();
+  storeNew();
+  segment(dbPath("db/_/log-000000.cor"), 1, 0, 3, false);
+  segment(dbPath("db/_/log-000001.cor"), 4, 10, 3, false);
+  corDbCompress = true;
+  zStep         = (ix < ZLibrary) ? ix : ZOk;
+  writeMock     = writeZ;
+  openMock      = openZ;
+  fdatasyncMock = fdatasyncZ;
+  renameMock    = renameZ;
+  readMock      = readZ;
+  mallocMock    = mallocZ;
+  reallocMock   = reallocZ;
+  COR_CHECK_INT(dbRun(DbCrash, untilCompressed, &n), DbRanOk);
+
+  char* buf = fileRead(dbPath("db/_/log-000000.cor"), &len);
+  if (!COR_CHECK_INT(buf[0] == 0x28, zStep == ZOk) || !COR_CHECK_INT(dirCount(dbPath("db/_"), ""), 2))
+    printf("  step %d\n", ix);
+  free(buf);
+  corDbCompress = false;
+  COR_CHECK_INT(dbRun(DbCrash, countIs, &n), DbRanOk);                       // read as it is, whatever it is
+
+  if (ix < ZLibrary)
+    return;
+
+  //
+  // The compressed segment, and what can fail of reading it: no start - and all of it there at the next
+  //
+  zStep  = ix;
+  zThere = true;
+  if (ix == ZLibrary)
+  {
+    dlopenMock = noDlopen;
+    COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused);
+    COR_CHECK(logHas("libzstd.so.1 is not there to read it"));
+    dlopenMock = __real_dlopen;
+  }
+  else if (ix == ZUnpack)
+  {
+    int endV[4];
+
+    segment(dbPath("a"), 1, 0, 3, false);
+    COR_CHECK_INT(recordEnds(dbPath("a"), endV, 4), 3);
+    zFailed = endV[2];                                                       // what it holds, unpacked
+    COR_CHECK_INT(dbRun(DbCrash, NULL, NULL), DbRefused);
+    COR_CHECK(logHas("decompressing"));
+  }
+  else
+  {
+    //
+    // The newest: the log goes on in a segment after it - also if it cannot be looked at just then
+    //
+    n = 4;
+    unlink(dbPath("db/_/log-000001.cor"));
+    dirCopy(dbPath("db"), dbPath("as"));
+    for (zNewestOpen = 0; zNewestOpen <= 4; zNewestOpen++)
+    {
+      openMock = __real_open;
+      dirEmpty(dbPath("db"));
+      dirCopy(dbPath("as"), dbPath("db"));
+      zFailed  = 0;
+      openMock = openZ;
+      DbRan ran = dbRun(DbCrash, oneMore, NULL);                             // it may refuse to start; what it took is there
+      openMock = __real_open;
+      COR_CHECK((ran == DbRefused) || (ran == DbRanOk));
+      COR_CHECK((zNewestOpen != 0) || (ran == DbRanOk));
+      if (ran == DbRanOk && (COR_CHECK_INT(dbRun(DbCrash, countIs, &n), DbRanOk) == false))
+        printf("  open number %d refused\n", zNewestOpen);
+    }
+    return;
+  }
+
+  zStep = ZOk;
+  COR_CHECK_INT(dbRun(DbCrash, countIs, &n), DbRanOk);
+}
+#endif  // mocks
+
+
+COR_TEST(whatFailsOfCompressing)
+{
+  dbDirNew();
+  dbParallel(ZSteps, compressing);
+}
