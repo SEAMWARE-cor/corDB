@@ -39,6 +39,7 @@
 #include "corLog/corLogInit.h"                           // corLogInit
 #include "corNgsild/corNgsild.h"                         // ldApiEntityToDbModel, ldInit
 #include "corNgsild/ldCoreTermIds.h"                     // ldCoreTermIdsInit
+#include "corNgsild/ldExtensionTerms.h"                  // ldTemporalTermsAdd
 #include "corRest/CorRestState.h"                        // corRest
 #include "corRest/corRestStateInit.h"                    // corRestStateInit
 #include "corNgsild/ldEntityMerge.h"                     // ldEntityMerge
@@ -210,7 +211,7 @@ void dbDirNew(void)
   logNew();
 
   corAllocBufferInit(&contextAlloc, contextBuffer, sizeof(contextBuffer), 256 * 1024, NULL, "context");
-  if ((corLdInit(&contextAlloc, NULL, noDownload, NULL) != 0) || (ldCoreTermIdsInit(&contextAlloc) != 0) || (ldInit() != 0))
+  if ((corLdInit(&contextAlloc, NULL, noDownload, NULL) != 0) || (ldTemporalTermsAdd(&contextAlloc) != 0) || (ldCoreTermIdsInit(&contextAlloc) != 0) || (ldInit() != 0))
   {
     printf("  no core @context\n");
     exit(1);
