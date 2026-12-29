@@ -8,6 +8,7 @@
 //
 // The writes of entities: what they answer when there is something to say no to, and that nothing is changed then
 //
+#include <math.h>                                        // INFINITY
 #include <stdbool.h>                                     // bool
 #include <stdio.h>                                       // snprintf
 #include <stdlib.h>                                      // free
@@ -19,6 +20,8 @@
 #include "corTree/corTreeBuilder.h"                      // corTreeArray, corTreeChildAdd
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 
+#include "shared/geoMatch.h"                              // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                         // corDbGeoValid
 #include "corDB/corDbEntityMerge.h"                      // corDbEntityChangesApplyIf
 #include "corDB/test/testDb.h"                           // dbRun, dbDump, entity, json
 
@@ -490,5 +493,76 @@ COR_TEST(theEntitiesOfABatch)
   batchRead(1000, 128,  true);
   batchRead(testStep() > 3 ? 1000 : 20000, 1000, false);
 
+  db.close();
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbGeoValid: what the shared check says of any geometry, asked or not
+//
+COR_TEST(validGeometries)
+{
+  static const struct { const char* value; bool valid; } geoV[] =
+  {
+    { "{'type':'Point','coordinates':[1,2]}",                                         true  },
+    { "{'type':'Point','coordinates':[1.5,-2,3]}",                                    true  },
+    { "{'coordinates':[1.5,-2.25],'type':'Point'}",                                   true  },
+    { "{'type':'Point','coordinates':[1000,2000]}",                                   true  },
+    { "{'type':'Point','coordinates':[1]}",                                           false },
+    { "{'type':'Point','coordinates':['1','2']}",                                     false },
+    { "{'type':'Point','coordinates':7}",                                             false },
+    { "{'type':'Point'}",                                                             false },
+    { "{'coordinates':[1,2]}",                                                        false },
+    { "{'type':'Pint','coordinates':[1,2]}",                                          false },
+    { "{'type':7,'coordinates':[1,2]}",                                               false },
+    { "{'type':'LineString','coordinates':[[1,2],[3,4]]}",                            true  },
+    { "{'type':'Polygon','coordinates':[[[0,0],[2,0],[2,2],[0,2],[0,0]]]}",           true  },
+    { "{'type':'Polygon','coordinates':[[[0,0],[2,2],[2,0],[0,2],[0,0]]]}",           false },
+    { "{'type':'Polygon','coordinates':[]}",                                          true  },
+    { "7",                                                                            true  }
+  };
+
+  dbDirNew();
+  if (!COR_CHECK(dbInitHere()))
+    return;
+
+  for (unsigned ix = 0; ix < sizeof(geoV) / sizeof(geoV[0]); ix++)
+  {
+    static const char* fmtV[] =
+    {
+      "{'id':'urn:E:1','type':'Room','at':{'type':'GeoProperty','value':%s}}",
+      "{'id':'urn:E:1','n':{'type':'Property','value':{'type':'Polygon'}},'at':[{'type':'GeoProperty','value':{'type':'Point','coordinates':[1,2]}},{'type':'GeoProperty','datasetId':'urn:d','value':%s}]}",
+      "{'id':'urn:E:1','at':{'type':'Property','value':%s}}",
+      "{'at':{'value':%s,'type':'GeoProperty'}}"
+    };
+
+    for (int fx = 0; fx < 4; fx++)
+    {
+      char        text[500];
+      const char* atV[]    = { "at" };
+      const char* otherV[] = { "n", "else" };
+
+      request();
+      snprintf(text, sizeof(text), fmtV[fx], geoV[ix].value);
+      CorNode* entityP = entity("%s", text);
+      if (!COR_CHECK_INT(corDbGeoValid(entityP, NULL, -1), geoEntityValidate(entityP)) ||
+          !COR_CHECK_INT(corDbGeoValid(entityP, atV, 1), geoEntityValidateAttrs(entityP, atV, 1)) ||
+          !COR_CHECK_INT(corDbGeoValid(entityP, otherV, 2), true) ||
+          ((fx != 2) && (strstr(geoV[ix].value, "[]") == NULL) && !COR_CHECK_INT(corDbGeoValid(entityP, NULL, -1), geoV[ix].valid)))
+        printf("  %s\n", text);
+    }
+  }
+
+  // No number of JSON - of a request that is not JSON, perhaps
+  request();
+  CorNode* entityP = entity("{'at':{'type':'GeoProperty','value':{'type':'Point','coordinates':[1.5,2.5]}}}");
+  corTreeLookup(corTreeLookup(entityP->value.head->value.head, "value"), "coordinates")->value.head->value.f = INFINITY;
+  COR_CHECK_INT(corDbGeoValid(entityP, NULL, -1), geoEntityValidate(entityP));
+  COR_CHECK_INT(corDbGeoValid(entityP, NULL, -1), false);
+
+  COR_CHECK_INT(corDbGeoValid(NULL, NULL, -1), true);
+  COR_CHECK_INT(corDbGeoValid(json("[]"), NULL, -1), true);
   db.close();
 }
