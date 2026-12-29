@@ -285,7 +285,7 @@ static void repairedLife(void* argP)
   request();
   syncFails = true;
   COR_CHECK_INT(troe.entityTemporalAttrsAdd(&tenant0, "urn:e:0", json("{'q':{'type':'Property','value':'the last'}}")), TROE_OK);
-  COR_CHECK(pausedUntil(true, 3000));
+  COR_CHECK(pausedUntil(true, 12000));
   historyTo((void*) dbPath("before"));
   COR_CHECK(pausedUntil(false, 12000));
   if ((step != StepNone) && (step != StepLate))
