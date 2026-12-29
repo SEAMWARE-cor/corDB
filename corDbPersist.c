@@ -949,19 +949,21 @@ static void compressQueue(const char* path, const char* dir)
   pthread_mutex_unlock(&flushMutex);
 }
 
+//
+// fileCompressed - is it? Yes, too, if it cannot be read: the log then goes on in a new segment, and that is never wrong
+//
 static bool fileCompressed(const char* path)
 {
   char head[4];
   int  fd = open(path, O_RDONLY | O_CLOEXEC);
-  bool z  = false;
 
-  if (fd >= 0)
-  {
-    z = (read(fd, head, 4) == 4) && zstdIs(head, 4);
-    close(fd);
-  }
+  if (fd < 0)
+    return (errno != ENOENT);
 
-  return z;
+  ssize_t n = read(fd, head, 4);
+
+  close(fd);
+  return (n < 0) || ((n == 4) && zstdIs(head, 4));
 }
 
 //
