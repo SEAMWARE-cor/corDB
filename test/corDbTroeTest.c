@@ -24,6 +24,7 @@
 #include "corNgsild/LdEntitySelector.h"                  // LdEntitySelector
 #include "corNgsild/LdTypeExpr.h"                        // LdTypeExpr
 #include "corRest/CorRestState.h"                        // corRest
+#include "corTree/corTreeChildCount.h"                   // corTreeChildCount
 #include "corTree/corTreeBuilder.h"                      // corTreeArray
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 #include "troe/TroeDriver.h"                             // TroeDriver
@@ -692,6 +693,57 @@ static void randomPages(void* argP)
       return;
     }
   }
+}
+
+// The largest numbers a request can have: a page after the last instance, or the last entity, is empty
+static void farPages(void* argP)
+{
+  static const int farV[] = { 5, 1000000000, 2147483646, 2147483647 };
+
+  (void) argP;
+  request();
+  COR_CHECK(troe.entityTemporalCreate(&tenant0, json("{'id':'urn:e','type':'T','p':[{'type':'Property','value':1},{'type':'Property','value':2,'datasetId':'urn:ds:a'},{'type':'Property','value':3,'datasetId':'urn:ds:b'}]}")) >= 0);
+
+  for (int ix = 0; ix < 4; ix++)
+  {
+    for (int budget = 0; budget < 2; budget++)
+    {
+      for (int last = 0; last < 2; last++)
+      {
+        request();
+        TroeQueryFilter filter = filterNew();
+
+        filter.offsetN  = farV[ix];
+        filter.maxBytes = budget * 100000;
+        if (last == 0)
+          filter.firstN = 2147483647;
+        else
+          filter.lastN  = 2147483647;
+        COR_CHECK_STR(values(retrieve("urn:e", &filter, TROE_OK), "p"), "");
+        COR_CHECK(range.hasMore == false);
+      }
+    }
+
+    for (int offset = 0; offset < 2; offset++)
+    {
+      CorNode* arrayP = NULL;
+
+      request();
+      TroeQueryFilter filter = filterNew();
+
+      filter.offset = (offset == 0) ? 0 : farV[ix];
+      filter.limit  = 2147483647;
+      COR_CHECK_INT(troe.entityTemporalQuery(&tenant0, &filter, &arrayP, &range), TROE_OK);
+      COR_CHECK_INT(corTreeChildCount(arrayP), (offset == 0) ? 1 : 0);
+      COR_CHECK(range.moreEntities == false);
+    }
+  }
+}
+
+COR_TEST(theFarthestPages)
+{
+  troeNew();
+  COR_CHECK_INT(dbRun(DbCrash, farPages, NULL), DbRanOk);
 }
 
 COR_TEST(pagesOfInstances)

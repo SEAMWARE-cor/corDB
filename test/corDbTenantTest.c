@@ -445,13 +445,13 @@ COR_TEST(reservedOrNot)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // A snapshot being written while its tenant is dropped, or released
 //
 static bool release = false;
 
-#if defined(__linux__)    // mocks
 static ssize_t writeHeld(int fd, const void* buf, size_t n)
 {
   char link[64];
@@ -514,7 +514,6 @@ static void whileASnapshot(void* path)
   pthread_join(tid, NULL);
   msSleep(50);
 }
-#endif  // mocks
 
 
 COR_TEST(whileASnapshotIsWritten)
@@ -532,3 +531,78 @@ COR_TEST(whileASnapshotIsWritten)
   }
 }
 #endif  // __linux__
+
+
+// -----------------------------------------------------------------------------
+//
+// While serving: a tenant that cannot be opened just then - no file descriptor, no memory - is a request that fails. The broker
+// goes on, and so does the tenant once it can
+//
+static int failNumber = 0;                               // the call about 'late' that fails
+static int calls      = 0;
+
+static bool failsLate(const char* path)
+{
+  return (strstr(path, "/late") != NULL) && (++calls == failNumber);
+}
+
+static DIR* opendirLate(const char* path)
+{
+  if (failsLate(path) == false)
+    return __real_opendir(path);
+  errno = EMFILE;
+  return NULL;
+}
+
+static int openLate(const char* path, int flags, int mode)
+{
+  if (failsLate(path) == false)
+    return __real_open(path, flags, mode);
+  errno = EMFILE;
+  return -1;
+}
+
+static void lateLife(void* argP)
+{
+  int refusals = 0;
+
+  (void) argP;
+  opendirMock = opendirLate;
+  openMock    = openLate;
+
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:0','type':'Room'}"), DB_OK);
+  for (int number = 1; number <= 8; number++)
+  {
+    char name[20];
+
+    snprintf(name, sizeof(name), "late%d", number);
+    calls      = 0;
+    failNumber = number;
+    request();
+    Tenant* tP = tenantGetOrCreate(name);
+    failNumber = 0;
+
+    if (tP == NULL)
+    {
+      ++refusals;
+      request();
+      tP = tenantGetOrCreate(name);                      // the next request
+    }
+    if (COR_CHECK(tP != NULL))
+      COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:%d','type':'Room'}", number), DB_OK);
+  }
+  COR_CHECK(refusals >= 2);
+  COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:2','type':'Room'}"), DB_OK);
+  dbDumpTo((void*) dbPath("was"));
+}
+
+COR_TEST(aTenantOpenedWhileServing)
+{
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbCrash, lateLife, NULL), DbRanOk);
+  opendirMock = __real_opendir;
+  openMock    = __real_open;
+  COR_CHECK_INT(dbRun(DbCrash, dbDumpTo, (void*) dbPath("is")), DbRanOk);
+  COR_CHECK(dumpsEqual(dbPath("is"), dbPath("was")));
+}
+#endif  // mocks

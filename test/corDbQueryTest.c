@@ -24,6 +24,7 @@
 #include "corNgsild/LdScopeExpr.h"                       // ldScopeExprParseStored
 #include "corNgsild/LdTypeExpr.h"                        // LdTypeExpr
 #include "corRest/CorRestState.h"                        // corRest
+#include "corTree/corTreeChildCount.h"                   // corTreeChildCount
 #include "corTree/corTreeBuilder.h"                      // corTreeArray, corTreeChildAdd
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 #include "db/DbQueryFilter.h"                            // DbQueryFilter
@@ -682,4 +683,65 @@ COR_TEST(noMemoryForAnIndex)
   }
 }
 #endif  // __linux__
+
+
+
+// -----------------------------------------------------------------------------
+//
+// aFarPage - a page far after the last entity: empty, and no memory for what is not there
+//
+static size_t largest = 0;
+
+static void* mallocSeen(size_t size)
+{
+  if (size > largest)
+    largest = size;
+  return (size > 100 * 1024 * 1024) ? NULL : __real_malloc(size);
+}
+
+static void* callocSeen(size_t n, size_t size)
+{
+  if (n * size > largest)
+    largest = n * size;
+  return (n * size > 100 * 1024 * 1024) ? NULL : __real_calloc(n, size);
+}
+
+static void farPage(void* arg)
+{
+  static const int offsetV[] = { 0, 2, 3, 1000, 100000000, 2000000000, 2147483647 };
+
+  (void) arg;
+  for (int ix = 0; ix < 3; ix++)
+    COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:E:%d','type':'T'}", ix), DB_OK);
+
+  mallocMock = mallocSeen;
+  callocMock = callocSeen;
+  for (int ix = 0; ix < (int) (sizeof(offsetV) / sizeof(offsetV[0])); ix++)
+  {
+    for (int limit = 1; limit < 3; limit++)
+    {
+      DbQueryFilter filter = { 0 };
+      CorNode*      arrayP = NULL;
+      int           left   = (offsetV[ix] < 3) ? 3 - offsetV[ix] : 0;
+
+      request();
+      largest       = 0;
+      filter.offset = offsetV[ix];
+      filter.limit  = (limit == 1) ? 1 : 2147483647;
+      COR_CHECK_INT(db.entityQuery(&tenant0, &filter, &arrayP), DB_OK);
+      COR_CHECK_INT(corTreeChildCount(arrayP), (left < filter.limit) ? left : filter.limit);
+      COR_CHECK(largest < 1024 * 1024);
+    }
+  }
+  mallocMock = __real_malloc;
+  callocMock = __real_calloc;
+}
 #endif  // mocks
+
+
+COR_TEST(aFarPage)
+{
+  dbDirNew();
+  COR_CHECK_INT(dbRun(DbClose, farPage, NULL), DbRanOk);
+}
+
