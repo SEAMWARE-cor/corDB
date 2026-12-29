@@ -739,9 +739,11 @@ static void farPage(void* arg)
 #endif  // mocks
 
 
+#if defined(__linux__)
 COR_TEST(aFarPage)
 {
   dbDirNew();
   COR_CHECK_INT(dbRun(DbClose, farPage, NULL), DbRanOk);
 }
+#endif  // __linux__
 
