@@ -393,6 +393,11 @@ static void parallelWait(int n, const pid_t* pidV, int started)
   dbChecked(corUnitTestCheck(false, "a process ended well", __FILE__, __LINE__));
 }
 
+int dbParallelMax = 3;                                   // how many of dbParallel's children run at once (plus a store process under
+                                                         // each). A test whose pause engages or clears on the broker's flusher thread
+                                                         // (a sync of a failing disk, not a synchronous refusal) lowers this so the
+                                                         // brokers do not oversubscribe a small runner and starve that thread.
+
 void dbParallel(int n, void (*func)(int ix))
 {
   pid_t pidV[64];
@@ -403,7 +408,7 @@ void dbParallel(int n, void (*func)(int ix))
 
   for (int ix = 0; ix < n; ix++)
   {
-    if (running == 3)                                    // each has a store's process below it: 8 in all, the runner's two with them
+    if (running == dbParallelMax)                        // each has a store's process below it: on a small runner, fewer at once
     {
       parallelWait(n, pidV, ix);
       --running;

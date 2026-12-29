@@ -76,6 +76,7 @@ extern void        logNew(void);                                                
 extern bool        logHas(const char* text);                                               // the broker's log, all lives of the test
 extern int         testStep(void);                                                         // COR_DB_TEST_STEP, 1
 extern int         testPauseMs(void);                                                      // disk-failure pause-wait budget, by flavour
+extern int         dbParallelMax;                                                          // dbParallel children at once (default 3)
 extern void        msSleep(int ms);
 
 
