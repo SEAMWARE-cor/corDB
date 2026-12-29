@@ -17,7 +17,7 @@
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
 
 #include "db/DbDriver.h"                              // DB_OK, DB_ALREADY_EXISTS, DB_ERR, DB_INVALID_GEOMETRY, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLink, corDbIndexLookup
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -66,7 +66,7 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
   // the in-memory store validates via the shared GEOS engine so the broker
   // can map it to 400 BadRequestData instead of silently storing it.
   //
-  bool valid = geoEntityValidate(entityP);
+  bool valid = corDbGeoValid(entityP, NULL, -1);
 
   {
     COR_DB_WRITE(tenantP);

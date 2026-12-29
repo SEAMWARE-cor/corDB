@@ -18,7 +18,7 @@
 #include "corRest/CorRestState.h"                        // corRest
 
 #include "db/DbDriver.h"                               // DB_OK, DB_NOT_FOUND, DB_ERR, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexReplace
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -63,7 +63,7 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
   if (corDbHistoryOn)
     corDbHistoryPrepare(&hist, newEntityP, "replaced", corRest.kallocP);   // the request's: every time in place
 
-  bool valid = geoEntityValidate(newEntityP);        // as a create: geometry a 2dsphere index would refuse is not stored
+  bool valid = corDbGeoValid(newEntityP, NULL, -1);   // as a create: geometry a 2dsphere index would refuse is not stored
 
   {
     COR_DB_WRITE(tenantP);

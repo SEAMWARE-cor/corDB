@@ -34,7 +34,7 @@
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_INVALID_GEOMETRY, DB_CHANGED, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidateAttrs
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView, corDbModifiedAt
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexChanged
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -291,7 +291,7 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
   const char* names[64];
   int         nameN = corDbMergedNames(reportP, names, 64);   // -1: too many to list - every attribute
 
-  if (!geoEntityValidateAttrs(mergedEntity, names, nameN))
+  if (!corDbGeoValid(mergedEntity, names, nameN))
     return DB_INVALID_GEOMETRY;
 
   COR_DB_WRITE(tenantP);

@@ -24,7 +24,7 @@
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 
 #include "db/DbDriver.h"                                 // DB_OK, DB_NOT_FOUND, DB_ERR, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexReplace
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -80,7 +80,7 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
     cloneV[ix] = ((idP != NULL) && (idP->type == CorString)) ? corDbTreeIn(inP, 0) : NULL;
     origV[ix]  = inP;                                // the request's: every time in place - for history
 
-    resultsV[ix] = geoEntityValidate(inP) ? DB_OK : DB_INVALID_GEOMETRY;   // as a create of one: not stored
+    resultsV[ix] = corDbGeoValid(inP, NULL, -1) ? DB_OK : DB_INVALID_GEOMETRY;   // as a create of one: not stored
   }
 
   bool anyOk = false;

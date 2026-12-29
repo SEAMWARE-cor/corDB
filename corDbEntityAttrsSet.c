@@ -19,7 +19,7 @@
 #include "corNgsild/LdVocab.h"                         // LD_VOCAB_MODIFIED_AT, LD_VOCAB_SCOPE
 
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView, corDbAttrFold
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexChanged
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -44,7 +44,7 @@ int corDbEntityAttrsSet(Tenant* tenantP, const char* entityId,
   if (corDbStoreWriteRefused(tenantP) == true)          // the broker is paused: nothing is touched
     return DB_ERR;
 
-  bool valid = geoEntityValidate(fragmentDb);         // as a create: geometry a 2dsphere index would refuse is not stored
+  bool valid = corDbGeoValid(fragmentDb, NULL, -1);   // as a create: geometry a 2dsphere index would refuse is not stored
 
   COR_DB_WRITE(tenantP);
 
