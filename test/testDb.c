@@ -272,6 +272,34 @@ static void endWithParent(void)
 
 // -----------------------------------------------------------------------------
 //
+// testMul - how many times slower this flavour runs than a plain debug build, for sizing the hang catchers
+//           and the disk-failure tests' background-pause waits. A sanitiser instruments every memory access,
+//           valgrind far more, and on a loaded CI runner the forked children share few cores on top of that.
+//           Keyed off COR_DB_TEST_STEP (testStep): 1 plain, 5 asan/ubsan, 29 tsan, 67 valgrind.
+//
+static int testMul(void)
+{
+  int s = testStep();
+
+  return (s > 50) ? 6 : (s > 10) ? 4 : (s > 3) ? 2 : 1;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// testPauseMs - how long the disk-failure tests wait for a background persist pause to engage or clear before
+//               giving up: a few milliseconds unloaded, but it grows with the flavour's slowness
+//
+int testPauseMs(void)
+{
+  return 30000 * testMul();
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // dbRun -
 //
 DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
@@ -286,10 +314,10 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
   if (pid == 0)
   {
     endWithParent();
-    alarm(90);                                           // a hang catcher, not a deadline: the disk-failure tests run a
-                                                         // broker that waits seconds for a background persist pause to
-                                                         // engage and clear, and a loaded CI runner stretches that well
-                                                         // past the few it takes unloaded - generous so only a true hang trips it
+    alarm(90 * testMul());                               // a hang catcher, not a deadline: the disk-failure tests run a broker
+                                                         // that waits seconds for a background persist pause to engage and clear,
+                                                         // which a sanitiser or valgrind on a loaded runner stretches - so it
+                                                         // scales with the flavour; still only a true hang trips it
     failedHere = 0;
 
     if (dbInitHere() == false)
@@ -369,6 +397,9 @@ void dbParallel(int n, void (*func)(int ix))
   pid_t pidV[64];
   int   running = 0;
 
+  if (testMul() > 1)                                     // a sanitiser or valgrind run, slow and heavily oversubscribed on CI:
+    alarm(150 * testMul());                              // give the whole test more than corUnitTest's default before it is taken for hung
+
   for (int ix = 0; ix < n; ix++)
   {
     if (running == 3)                                    // each has a store's process below it: 8 in all, the runner's two with them
@@ -383,9 +414,9 @@ void dbParallel(int n, void (*func)(int ix))
     if (pidV[ix] == 0)
     {
       endWithParent();
-      alarm(120);                                        // a hang catcher, not a deadline: the disk-failure tests wait
-                                                         // seconds for a background pause to engage or clear, and a
-                                                         // loaded CI runner stretches that - generous so only a true hang trips it
+      alarm(120 * testMul());                            // a hang catcher, not a deadline: the disk-failure tests wait seconds
+                                                         // for a background pause to engage or clear, which a sanitiser or
+                                                         // valgrind on a loaded runner stretches - so it scales with the flavour
 
       snprintf(&testDir[strlen(testDir)], sizeof(testDir) - strlen(testDir), "/%d", ix);
       mkdir(testDir, 0755);

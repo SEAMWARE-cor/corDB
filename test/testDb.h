@@ -75,6 +75,7 @@ extern bool        fileIs(const char* path);
 extern void        logNew(void);                                                          // for a process of dbParallel: a log of its own
 extern bool        logHas(const char* text);                                               // the broker's log, all lives of the test
 extern int         testStep(void);                                                         // COR_DB_TEST_STEP, 1
+extern int         testPauseMs(void);                                                      // disk-failure pause-wait budget, by flavour
 extern void        msSleep(int ms);
 
 
