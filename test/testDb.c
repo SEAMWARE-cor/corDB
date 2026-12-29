@@ -379,7 +379,10 @@ void dbParallel(int n, void (*func)(int ix))
     if (pidV[ix] == 0)
     {
       endWithParent();
-      alarm(20);
+      alarm(120);                                        // a hang catcher, not a deadline: the disk-failure tests wait
+                                                         // seconds for a background pause to engage or clear, and a
+                                                         // loaded CI runner stretches that - generous so only a true hang trips it
+
       snprintf(&testDir[strlen(testDir)], sizeof(testDir) - strlen(testDir), "/%d", ix);
       mkdir(testDir, 0755);
       snprintf(dbDir, sizeof(dbDir), "%s/db", testDir);

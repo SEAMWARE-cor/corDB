@@ -290,9 +290,12 @@ $(OBJDIR)/test/%.o: test/%.c $(OBJDIR)/dbAbiStamp.h $(OBJDIR)/.flags
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(VERSION_DEF) -D_GNU_SOURCE -DCOR_DB_RAM_ONLY=0 -I. -I$(OBJDIR) -c $< -o $@
 
+# The crash/disk tests fork many children that each wait seconds for a background pause; a loaded CI runner
+# stretches that, so the harness hang-timeout is raised here from its 20 s default (the sanitizer build already
+# uses 120 s). It only caps a true hang - a passing test still ends in milliseconds to a few seconds.
 $(OBJDIR)/test/corUnitTest.o: $(COR_LIBS)/corBase/corUnitTest.c $(OBJDIR)/.flags
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -c $< -o $@
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DCOR_UNIT_TEST_ALARM=120 -c $< -o $@
 
 #
 # test            the unit tests; T="<text> ..." - only those with the text in their name: make test T=corDbLog
