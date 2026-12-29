@@ -3245,12 +3245,17 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       if (hists == histSize)
       {
         histSize = (histSize == 0) ? 16 : histSize * 2;
-        histV    = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
-        if (histV == NULL)                             // the broker does not start (corDbPersistOpen): nothing to give back
+
+        unsigned int* v = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
+        if (v == NULL)
         {
           COR_E("corDB: '%s': out of memory", pP->dir);
+          closedir(dirP);
+          free(logV);
+          free(histV);
           return false;
         }
+        histV = v;
       }
 
       histV[hists++] = k;
@@ -3260,12 +3265,17 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       if (logs == logSize)
       {
         logSize = (logSize == 0) ? 16 : logSize * 2;
-        logV    = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
-        if (logV == NULL)
+
+        unsigned int* v = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
+        if (v == NULL)
         {
           COR_E("corDB: '%s': out of memory", pP->dir);
+          closedir(dirP);
+          free(logV);
+          free(histV);
           return false;
         }
+        logV = v;
       }
 
       logV[logs++] = k;
@@ -3458,10 +3468,15 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
   snprintf(pP->tenant, sizeof(pP->tenant), "%s", tenantP->name);
   pP->storeP = storeP;
 
+  //
+  // No store, then: a start ends there (corDbInit), and a broker that serves goes on without the tenant - the next request for
+  // it tries again
+  //
   if (recover(pP, storeP) == false)
   {
     COR_E("corDB: tenant '%s': its files in '%s' could not be read - the broker does not start on a store it cannot trust", tenantP->name, pP->dir);
-    exit(1);
+    free(pP);
+    return NULL;
   }
 
   //
