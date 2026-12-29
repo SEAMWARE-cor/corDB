@@ -33,6 +33,7 @@ extern void troeRegister(TroeDriver* driverP);
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // The calls to the system, counted in the thread that starts the store - number 'failAt' fails
@@ -90,7 +91,7 @@ static void mocksSet(bool memory)
     mallocMock = mallocFails;  callocMock = callocFails;  reallocMock = reallocFails;
   }
 }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -130,11 +131,14 @@ static void someWrites(void* argP)
     randomWrite((ix % 3 == 0) ? tenantGetOrCreate("second") : &tenant0);
 }
 
+#if defined(__linux__)    // mocks
 static void someWritesAndDump(void* path)
 {
   someWrites(NULL);
   allDumpTo(path);
 }
+#endif  // mocks
+
 
 //
 // lastRecord - where the records of a file end, and the sequence number of the last one
@@ -174,6 +178,7 @@ static void recordAdd(const char* path, CorDbLogOp op, int ahead, CorNode* bodyP
   free(out.buf);
 }
 
+#if defined(__linux__)    // mocks
 static const char* newest(const char* kind)              // the open segment of the default tenant's log, or history
 {
   int n = 0;
@@ -184,9 +189,12 @@ static const char* newest(const char* kind)              // the open segment of 
     ++n;
   return dbPath("db/_/%s-%06d.cor", kind, n);
 }
+#endif  // mocks
+
 
 static bool gaps = false;                                // records that are not after the last one, and a segment after them
 
+#if defined(__linux__)    // mocks
 static void gapsMake(void)
 {
   static const char* kindV[] = { "log", "hist" };
@@ -252,6 +260,8 @@ static void eachFails(bool memory, int from, int step)
     }
   }
 }
+#endif  // mocks
+
 
 static void callsOfAStart(int ix)        { logNew(); eachFails(false, 1 + ix, 8 * testStep()); }
 static void allocationsOfAStart(int ix)  { logNew(); setenv("COR_TREE_HEAP", "malloc", 1); corDbHistoryOn = (ix % 2 == 0); eachFails(true, 1 + ix, 3 * 8 * testStep()); }
@@ -271,6 +281,7 @@ COR_TEST(eachCallOfAStartWithGaps)
   dbParallel(8, callsOfAStart);
 }
 
+#if defined(__linux__)    // mocks
 //
 // A segment after a gap that cannot be set aside has the name of the next one: the store does not start on it - a snapshot rolls
 // the log into that file, and the next start would stop at the old record in it
@@ -315,6 +326,8 @@ COR_TEST(aSegmentNotSetAside)
   COR_CHECK_INT(dbRun(DbCrash, allDumpTo, (void*) dbPath("is")), DbRanOk);
   COR_CHECK(dumpsEqual(dbPath("is"), dbPath("before")));
 }
+#endif  // mocks
+
 
 COR_TEST(theAllocationsOfAStart)
 {
@@ -325,6 +338,7 @@ COR_TEST(theAllocationsOfAStart)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // The stop
@@ -358,6 +372,8 @@ static void callsOfAStop(int ix)
       calls = *callsP;
   }
 }
+#endif  // mocks
+
 
 COR_TEST(eachCallOfAStop)
 {
@@ -564,6 +580,7 @@ COR_TEST(whereItIs)
   COR_CHECK_INT(chdir("/"), 0);
 }
 
+#if defined(__linux__)    // mocks
 static void* noLibrary(const char* file, int mode)  { return NULL; }
 static void* noSymbol(void* handle, const char* name) { return (strncmp(name, "ZSTD", 4) == 0) ? NULL : __real_dlsym(handle, name); }
 
@@ -578,3 +595,4 @@ COR_TEST(noZstd)
   refused("--dbCompress needs libzstd.so.1");
 }
 #endif  // __linux__
+#endif  // mocks

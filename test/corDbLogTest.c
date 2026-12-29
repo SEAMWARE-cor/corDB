@@ -261,6 +261,7 @@ COR_TEST(pastTheLengthABufferCanHave)
 
 
 
+#if defined(__linux__)    // mocks
 static size_t reallocLast;
 
 static void* reallocNone(void* p, size_t size)
@@ -306,3 +307,4 @@ COR_TEST(outOfMemory)
   reallocMock = NULL;
   free(out.buf);
 }
+#endif  // mocks

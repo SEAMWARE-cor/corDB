@@ -490,6 +490,7 @@ COR_TEST(manySegments)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // aWriteBehindOneThatFailed - the log has no room for a create; another request, let in before that, writes to the entity
@@ -671,7 +672,7 @@ COR_TEST(aFailureDuringTheRepair)
   writevMock          = writevSnapshotSeen;
   COR_CHECK_INT(dbRun(DbCrash, duringRepairLife, NULL), DbRanOk);
 }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -836,6 +837,7 @@ COR_TEST(whatIsNoTenants)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // A tenant whose log cannot be opened: no write to it is acknowledged - the tenant is not there
@@ -918,3 +920,4 @@ COR_TEST(noLogNoTenant)
   noOpen = "";
   COR_CHECK_INT(dbRun(DbClose, NULL, NULL), DbRanOk);
 }
+#endif  // mocks

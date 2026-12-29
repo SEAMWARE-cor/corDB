@@ -1220,6 +1220,7 @@ COR_TEST(anEntityOlderThanItsHistory)
 
 
 
+#if defined(__linux__)    // mocks
 #if defined(__linux__)
 // -----------------------------------------------------------------------------
 //
@@ -1507,3 +1508,4 @@ COR_TEST(noMemoryForATemporalWrite)
   dbParallel(NoFunctions, noMemRun);
 }
 #endif  // __linux__
+#endif  // mocks

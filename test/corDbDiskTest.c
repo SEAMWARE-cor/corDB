@@ -87,6 +87,7 @@ static DiskFile* diskFile(ino_t ino)
   return &fileV[files++];
 }
 
+#if defined(__linux__)    // mocks
 static void diskGrow(DiskFile* fP, long long size)
 {
   if (size > fP->size)
@@ -160,6 +161,8 @@ static void diskChange(const char* path, ino_t ino)
   snprintf(changeV[changes].path, sizeof(changeV[0].path), "%s", path);
   changeV[changes++].ino = ino;
 }
+#endif  // mocks
+
 
 static void diskChangeApply(DiskName* cP)
 {
@@ -173,6 +176,7 @@ static void diskChangeApply(DiskName* cP)
   nameV[ix] = *cP;
 }
 
+#if defined(__linux__)    // mocks
 static void diskDirSync(int fd)
 {
   char link[64];
@@ -194,6 +198,8 @@ static void diskDirSync(int fd)
   }
   changes = kept;
 }
+#endif  // mocks
+
 
 //
 // diskPowerCut - the files as they are on the disk, in 'to' - with some, at random, of what was not synced yet
@@ -242,6 +248,7 @@ static void diskPowerCut(const char* to)
 static int  failuresLeft = 0;
 static bool failSyncs    = true;
 
+#if defined(__linux__)    // mocks
 static bool fails(void)
 {
   if ((failOneIn == 0) || (failuresLeft <= 0) || (rnd(failOneIn) != 0))
@@ -461,7 +468,7 @@ static void diskMocksOff(void)
   ftruncateMock       = NULL;
   mmapMock            = NULL;
 }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -589,12 +596,13 @@ static void modelCheck(void* unused)
   }
 }
 
+#if defined(__linux__)    // mocks
 static void modelNew(int seed)
 {
   modelP       = __real_mmap(NULL, sizeof(Model), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   modelP->seed = seed;
 }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -654,11 +662,16 @@ static void oneDisk(int seed, bool power, const char* sync, int fail)
 }
 
 static void crashSeed(int ix)      { oneDisk(ix, false, "interval", 0); }
-static void failSeed(int ix)       { oneDisk(ix, false, "interval", 1 + ix); }
+static int  seedFrom = 0;
+static void failSeed(int ix)       { ix += seedFrom; oneDisk(ix, false, "interval", 1 + ix); }
 static void powerSeed(int ix)      { oneDisk(ix, true,  "request",  0); }
-static void powerFailSeed(int ix)  { oneDisk(ix, true,  "request",  1 + ix); }
+static void powerFailSeed(int ix)  { ix += seedFrom; oneDisk(ix, true,  "request",  1 + ix); }
 
 COR_TEST(crash)                    { dbDirNew(); dbParallel(16, crashSeed); }
-COR_TEST(failuresAndACrash)        { dbDirNew(); dbParallel(24, failSeed); }
+COR_TEST(failuresAndACrash)        { dbDirNew(); seedFrom = 0; dbParallel(8, failSeed); }
+COR_TEST(failuresAndACrash2)       { dbDirNew(); seedFrom = 8; dbParallel(8, failSeed); }
+COR_TEST(failuresAndACrash3)       { dbDirNew(); seedFrom = 16; dbParallel(8, failSeed); }
 COR_TEST(powerCut)                 { dbDirNew(); dbParallel(16, powerSeed); }
-COR_TEST(failuresAndAPowerCut)     { dbDirNew(); dbParallel(24, powerFailSeed); }
+COR_TEST(failuresAndAPowerCut)     { dbDirNew(); seedFrom = 0; dbParallel(8, powerFailSeed); }
+COR_TEST(failuresAndAPowerCut2)    { dbDirNew(); seedFrom = 8; dbParallel(8, powerFailSeed); }
+COR_TEST(failuresAndAPowerCut3)    { dbDirNew(); seedFrom = 16; dbParallel(8, powerFailSeed); }

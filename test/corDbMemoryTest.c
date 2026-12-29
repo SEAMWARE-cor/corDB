@@ -33,6 +33,7 @@
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // The allocations of this thread, counted - number 'refuseAt' refused, and with 'refuseOn' all after it
@@ -57,7 +58,7 @@ static bool refused(void)
 static void* mallocRefused(size_t size)            { return refused() ? NULL : __real_malloc(size);     }
 static void* callocRefused(size_t n, size_t size)  { return refused() ? NULL : __real_calloc(n, size);  }
 static void* reallocRefused(void* p, size_t size)  { return refused() ? NULL : __real_realloc(p, size); }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -171,6 +172,7 @@ enum { FUNCTIONS = sizeof(functionV) / sizeof(functionV[0]) };
 static int (*functions[FUNCTIONS])(Work* wP);
 static int nothing(Work* wP) { (void) wP; return DB_OK; }
 
+#if defined(__linux__)    // mocks
 static void storeFill(void)
 {
   for (int ix = 1; ix <= 3; ix++)
@@ -203,7 +205,7 @@ static int byType(const char* type)
 
   return filter.totalCount;
 }
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -214,6 +216,7 @@ static int   functionIx;
 static int   at;
 static int*  sharedP;                                    // [0]: its allocations [1]: what it returned [2..]: a batch's results
 
+#if defined(__linux__)    // mocks
 static void one(void* arg)
 {
   struct Function* fP = &functionV[functionIx];
@@ -382,8 +385,7 @@ static void refusals(int ix)
   free(before);
   free(after);
 }
-
-
+#endif  // mocks
 
 
 // -----------------------------------------------------------------------------
@@ -393,6 +395,7 @@ static void refusals(int ix)
 //
 extern void troeRegister(TroeDriver* driverP);
 
+#if defined(__linux__)    // mocks
 static const char* attrsText(CorNode* entityP)
 {
   static const char* nameV[] = { "type", "createdAt", "modifiedAt", "scope" };
@@ -503,6 +506,8 @@ static void refusalsWithHistory(int ix)
     }
   }
 }
+#endif  // mocks
+
 
 COR_TEST(noMemoryForAWriteWithHistory)
 {

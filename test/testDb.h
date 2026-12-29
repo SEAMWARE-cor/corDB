@@ -52,7 +52,7 @@ typedef enum DbRan
 } DbRan;
 
 extern DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg);
-extern void  dbParallel(int n, void (*func)(int ix));     // n processes at once, each with a dbDir of its own; it must end well
+extern void  dbParallel(int n, void (*func)(int ix));     // n processes, three at a time, each with a dbDir of its own; it must end well
 extern bool  dbInitHere(void);                           // in this process, without a dbRun around it
 
 

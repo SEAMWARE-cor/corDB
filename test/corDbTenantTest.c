@@ -46,6 +46,7 @@ static void copy(void)
   copying = true;
 }
 
+#if defined(__linux__)    // mocks
 static int unlinkSeen(const char* path)
 {
   copy();
@@ -64,6 +65,8 @@ static int renameSeen(const char* from, const char* to)
   copy();
   return r;
 }
+#endif  // mocks
+
 
 static void officeFill(void* arg)
 {
@@ -73,6 +76,7 @@ static void officeFill(void* arg)
     randomWrite(tP);
 }
 
+#if defined(__linux__)    // mocks
 static void officeDrop(void* arg)
 {
   Tenant* tP = tenantGetOrCreate("office");
@@ -93,6 +97,8 @@ static void officeDrop(void* arg)
   snprintf(dropped, sizeof(dropped), "%d", copies);
   fileWrite(dbPath("copies"), dropped, strlen(dropped));
 }
+#endif  // mocks
+
 
 static void officeNow(void* path)
 {
@@ -136,6 +142,7 @@ COR_TEST(aDropCutShort)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // --dbCompress: a finished segment waits for the compressor while its tenant is dropped, and used again. The new tenant's log
@@ -143,9 +150,12 @@ COR_TEST(aDropCutShort)
 //
 static bool held    = false;                             // the compressor is in a sync
 static bool letGo   = false;
+#endif  // mocks
+
 
 static const char* heldFile;                             // the end of its path
 
+#if defined(__linux__)    // mocks
 static int fdatasyncHeld(int fd)
 {
   char link[64];
@@ -198,6 +208,8 @@ static void droppedWhileItWaits(void* path)
   COR_CHECK_INT(entityPut(tP, "{'id':'urn:E:2','type':'Room'}"), DB_OK);
   officeNow(path);
 }
+#endif  // mocks
+
 
 COR_TEST(droppedBeforeItIsCompressed)
 {
@@ -213,6 +225,7 @@ COR_TEST(droppedBeforeItIsCompressed)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // --dbSync request: a write whose tenant is dropped before the disk has it is answered - there is nothing left to wait for
@@ -241,6 +254,8 @@ static void writtenThenDropped(void* arg)
   pthread_join(otherTid, NULL);
   pthread_join(writerTid, NULL);
 }
+#endif  // mocks
+
 
 COR_TEST(droppedBeforeItsSync)
 {
@@ -252,6 +267,7 @@ COR_TEST(droppedBeforeItsSync)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // A drop that cannot delete, or not rename: the tenant is gone all the same, and at the next start the files are
@@ -295,6 +311,8 @@ static void dropThatFails(void* arg)
   COR_CHECK_INT(db.tenantDrop(tP), DB_OK);
   COR_CHECK_INT(dirCount(dbDir, ".dropped-"), 1);
 }
+#endif  // mocks
+
 
 COR_TEST(aDropThatCannotDelete)
 {
@@ -427,6 +445,7 @@ COR_TEST(reservedOrNot)
 //
 static bool release = false;
 
+#if defined(__linux__)    // mocks
 static ssize_t writeHeld(int fd, const void* buf, size_t n)
 {
   char link[64];
@@ -489,6 +508,8 @@ static void whileASnapshot(void* path)
   pthread_join(tid, NULL);
   msSleep(50);
 }
+#endif  // mocks
+
 
 COR_TEST(whileASnapshotIsWritten)
 {

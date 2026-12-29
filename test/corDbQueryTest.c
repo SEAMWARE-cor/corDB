@@ -557,6 +557,7 @@ COR_TEST(asAWalkOfTheStore)
 
 
 
+#if defined(__linux__)    // mocks
 #if defined(__linux__)
 // -----------------------------------------------------------------------------
 //
@@ -680,3 +681,4 @@ COR_TEST(noMemoryForAnIndex)
   }
 }
 #endif  // __linux__
+#endif  // mocks

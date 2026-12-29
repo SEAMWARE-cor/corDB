@@ -104,6 +104,7 @@ COR_TEST(theRing)
 #include <malloc.h>                                      // mallinfo2
 #include "mocks.h"                                       // mallocMock
 
+#if defined(__linux__)    // mocks
 static void* noMalloc(size_t size) { return NULL; }
 
 //
@@ -141,3 +142,4 @@ COR_TEST(theRingsMemory)
   driver.close();
 }
 #endif  // __linux__
+#endif  // mocks

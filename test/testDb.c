@@ -297,13 +297,36 @@ DbRan dbRun(DbEnd end, void (*func)(void* arg), void* arg)
 //
 // dbParallel -
 //
+static void parallelWait(int n, const pid_t* pidV, int started)
+{
+  int   status = 0;
+  pid_t pid    = waitpid(-1, &status, 0);
+
+  if ((pid > 0) && (status == 0))
+    return;
+
+  for (int ix = 0; ix < started; ix++)
+  {
+    if (pidV[ix] == pid)
+      printf("  process %d of %d ended with status 0x%x\n", ix, n, status);
+  }
+  dbChecked(corUnitTestCheck(false, "a process ended well", __FILE__, __LINE__));
+}
+
 void dbParallel(int n, void (*func)(int ix))
 {
   pid_t pidV[64];
+  int   running = 0;
 
-  fflush(NULL);
   for (int ix = 0; ix < n; ix++)
   {
+    if (running == 3)                                    // each has a store's process below it: 8 in all, the runner's two with them
+    {
+      parallelWait(n, pidV, ix);
+      --running;
+    }
+
+    fflush(NULL);
     pidV[ix] = fork();
 
     if (pidV[ix] == 0)
@@ -322,18 +345,15 @@ void dbParallel(int n, void (*func)(int ix))
 #endif
       _exit(0);
     }
+
+    if (pidV[ix] < 0)
+      dbChecked(corUnitTestCheck(false, "a process started", __FILE__, __LINE__));
+    else
+      ++running;
   }
 
-  for (int ix = 0; ix < n; ix++)
-  {
-    int status = 0;
-
-    if ((pidV[ix] < 0) || (waitpid(pidV[ix], &status, 0) != pidV[ix]) || (status != 0))
-    {
-      printf("  process %d of %d ended with status 0x%x\n", ix, n, status);
-      dbChecked(corUnitTestCheck(false, "a process ended well", __FILE__, __LINE__));
-    }
-  }
+  for (; running > 0; running--)
+    parallelWait(n, pidV, n);
 
   corUnitTestCheckInt(*failuresP, 0, "the checks that failed in the processes", __FILE__, __LINE__);
 }

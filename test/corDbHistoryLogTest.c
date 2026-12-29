@@ -69,6 +69,7 @@ static int  renames     = 0;
 static int  copies      = 0;
 static bool copying     = false;
 
+#if defined(__linux__)    // mocks
 static bool fdIs(int fd, const char* what, const char* what2)
 {
   char link[64];
@@ -208,6 +209,8 @@ static void mocksOn(void)
   ftruncateMock = ftruncateHist;
   mmapMock      = mmapHist;
 }
+#endif  // mocks
+
 
 static void someHistory(int n)
 {
@@ -321,6 +324,7 @@ COR_TEST(theHistoryOnAFailingDisk)
 
 
 
+#if defined(__linux__)    // mocks
 // -----------------------------------------------------------------------------
 //
 // One record that the space allocated ahead does not hold, and no more to be had: the write is told, and is there once it is
@@ -379,6 +383,8 @@ static void oneBigRecord(void* argP)
   historyTo((void*) dbPath("before"));
   free(big);
 }
+#endif  // mocks
+
 
 static void bigRecord(int ix)
 {
