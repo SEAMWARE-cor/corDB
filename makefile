@@ -12,6 +12,7 @@
 #   make BUILD=coverage  instrumented (--coverage), as coraine's `make coverage` builds the broker
 #   make install         into $(PLUGIN_DIR)/db/currentState (corDB.so, ramDB.so) and $(PLUGIN_DIR)/troe/temporal
 #   make di / ci         install / clean + install
+#   make test            the unit tests (test/) - also test-san, test-tsan, test-valgrind, coverage: README, "Unit tests"
 #
 # The broker's feature switches the sources read - a plugin must be built as its broker was:
 #   COR_FEATURE_SUBSCRIPTIONS=0|1  COR_FEATURE_REGISTRATIONS=0|1   (default 1, as coraine's)
@@ -88,6 +89,8 @@ CFLAGS       += -O2 -g
 else ifeq ($(BUILD),coverage)
 CFLAGS       += -g -O0 --coverage -fprofile-update=atomic -DCOR_T_ON
 EXTRA_LDFLAGS += --coverage
+else ifneq ($(filter $(BUILD),cov san tsan c17 nomock),)
+CFLAGS       += -g -DDEBUG -DCOR_T_ON                   # the unit tests' variants: debug, and what EXTRA_CFLAGS adds
 else
 $(error BUILD must be debug, release or coverage, not '$(BUILD)')
 endif
@@ -174,7 +177,25 @@ RAM_OBJDIR    = $(OBJDIR)/ram
 RAM_SOURCES   = $(filter-out corDbTroe.c corDbTroeWrite.c,$(SOURCES))
 RAM_OBJECTS   = $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.o) $(OBJDIR)/geoMatch.o $(OBJDIR)/dbEntityQuery.o $(ABI_OBJECT)
 
-DEPS          = $(OBJECTS:.o=.d) $(TROE_OBJECTS:.o=.d) $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.d)
+DEPS          = $(OBJECTS:.o=.d) $(TROE_OBJECTS:.o=.d) $(RAM_SOURCES:%.c=$(RAM_OBJDIR)/%.d) $(TEST_OBJECTS:.o=.d)
+
+#
+# corDBTest - the unit tests: test/*Test.c, and the runner every cor library uses for its own (../corBase/corUnitTest.c).
+# They call corDB.so's functions through its headers, linked with its objects - no broker, no dlopen: test/testBroker.c
+# stands in for the few functions that are the broker's (its tenants). `make test` builds and runs them; they stay in obj/.
+#
+TEST          = $(OBJDIR)/corDBTest
+TEST_SOURCES  = $(wildcard test/*Test.c) test/mocks.c
+TEST_HELPERS  = test/testBroker.c test/testDb.c
+TEST_OBJECTS  = $(TEST_SOURCES:%.c=$(OBJDIR)/%.o) $(TEST_HELPERS:%.c=$(OBJDIR)/%.o) $(OBJDIR)/test/corUnitTest.o
+TEST_DIRS     = corNgsild corJsonld corHash corRest corHttp corArgs corJson corTree corAlloc corLog corBase
+TEST_ARCHIVES = $(foreach d,$(TEST_DIRS),$(COR_LIBS)/$(d)/lib$(d).a)
+
+#
+# The mocks - test/mocks.h names the system's functions that a test can replace: the linker sends the calls to them
+#
+MOCKS         = $(shell awk -F', *' '/^COR_MOCK/ { print $$2 }' test/mocks.h)
+TEST_LIBS     = $(LIBS) -lssl -lcrypto -lmicrohttpd -lpthread -ldl -Wl,--export-dynamic-symbol=coraineDbAbi $(MOCKS:%=-Wl,--wrap=%) $(TEST_LDFLAGS)
 
 PLUGIN        = $(OUT)/corDB.so
 RAM_PLUGIN    = $(OUT)/ramDB.so
@@ -259,6 +280,61 @@ $(OBJDIR)/dbPluginAbi.o: $(ABI_PLUGIN) $(OBJDIR)/dbAbiStamp.h $(OBJDIR)/.flags
 	$(CC) $(CFLAGS) -I$(OBJDIR) -c $< -o $@
 	@echo '$<:' >> $(@:.o=.d)
 
+#
+# The tests: their objects need the broker's stamp (testBroker.c exports it as the broker does) and the runner
+#
+$(TEST): $(OBJECTS) $(TEST_OBJECTS) $(TEST_ARCHIVES)
+	$(CC) -o $@ $(TEST_OBJECTS) $(OBJECTS) -Wl,--start-group $(TEST_ARCHIVES) -Wl,--end-group $(TEST_LIBS)
+
+$(OBJDIR)/test/%.o: test/%.c $(OBJDIR)/dbAbiStamp.h $(OBJDIR)/.flags
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(VERSION_DEF) -D_GNU_SOURCE -DCOR_DB_RAM_ONLY=0 -I. -I$(OBJDIR) -c $< -o $@
+
+# The crash/disk tests fork many children that each wait seconds for a background pause; a loaded CI runner
+# stretches that, so the harness hang-timeout is raised here from its 20 s default (the sanitizer build already
+# uses 120 s). It only caps a true hang - a passing test still ends in milliseconds to a few seconds.
+$(OBJDIR)/test/corUnitTest.o: $(COR_LIBS)/corBase/corUnitTest.c $(OBJDIR)/.flags
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DCOR_UNIT_TEST_ALARM=120 -c $< -o $@
+
+#
+# test            the unit tests; T="<text> ..." - only those with the text in their name: make test T=corDbLog
+# test-san        under the address and undefined-behaviour sanitizers
+# test-tsan       under the thread sanitizer
+# test-valgrind   under valgrind: an error or a leak fails the test it is in
+# coverage        the lines each source file has, and how many of them the tests ran. The counters of a run go to a new
+#                 directory, obj/cov/run.*: no run adds to another's
+#
+# COR_DB_TEST_STEP=<n>: the tests that go through every byte of a file go through every n-th - each is a store recovered in a
+# process of its own, slow under a checker. COR_TREE_HEAP=malloc: the trees' nodes from malloc, where a checker sees each - corTree's
+# own heap is a 32 GB range of addresses
+#
+test: $(TEST)
+	$(TEST) $(T)
+
+test-san:
+	$(MAKE) BUILD=san EXTRA_CFLAGS="$(EXTRA_CFLAGS) -U_FORTIFY_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
+	        TEST_LDFLAGS="-fsanitize=address,undefined" obj/san/corDBTest
+	COR_TREE_HEAP=malloc COR_DB_TEST_STEP=5 obj/san/corDBTest $(T)
+
+test-tsan:
+	$(MAKE) BUILD=tsan EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O1 -U_FORTIFY_SOURCE -fsanitize=thread" TEST_LDFLAGS="-fsanitize=thread" obj/tsan/corDBTest
+	TSAN_OPTIONS="suppressions=test/tsan.supp atexit_sleep_ms=0" COR_DB_TEST_STEP=29 obj/tsan/corDBTest $(T)
+
+test-valgrind: $(TEST)
+	COR_TREE_HEAP=malloc COR_DB_TEST_STEP=67 valgrind -q --vgdb=no --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)
+
+coverage:
+	$(MAKE) BUILD=cov EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O0 --coverage -fprofile-update=atomic -DCOR_TEST_COVERAGE" TEST_LDFLAGS=--coverage obj/cov/corDBTest
+	@run=$$(mktemp -d $(CURDIR)/obj/cov/run.XXXXXX);                                                                           \
+	cp obj/cov/*.gcno obj/cov/test/*.gcno $$run;                                                                               \
+	GCOV_PREFIX=$$run GCOV_PREFIX_STRIP=99 obj/cov/corDBTest $(T) > obj/cov/test.log || { cat obj/cov/test.log; exit 1; };      \
+	for f in $(SOURCES) troe/ramDbRegister.c; do                                                                               \
+	  o=$$run/$$(basename $$f .c).o; test $$f = troe/ramDbRegister.c && o=$$run/ramDbRegisterTest.o;                            \
+	  gcov -n -o $$o $$f 2> /dev/null | grep -A1 "/\?$$f'$$" | sed -n "s/^Lines executed:\([0-9.]*\)% of \([0-9]*\)/\1 \2 $$(basename $$f)/p"; \
+	done | sort -n | awk '{ hit += $$1 * $$2 / 100; all += $$2; printf "%6.1f %%  %4d  %s\n", $$1, $$2, $$3 }                   \
+	                      END { printf "%6.1f %%  %4d  all\n", 100 * hit / all, all }'
+
 install: all
 	mkdir -p $(PLUGIN_DIR)/db/currentState $(PLUGIN_DIR)/troe/temporal
 	$(call installFile,$(PLUGIN),$(PLUGIN_DIR)/db/currentState/corDB.so)
@@ -287,6 +363,6 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all install i di ci cdi debug clean FORCE
+.PHONY: all install i di ci cdi debug clean test test-san test-tsan test-valgrind coverage FORCE
 
 endif

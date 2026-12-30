@@ -17,7 +17,7 @@
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
 
 #include "db/DbDriver.h"                              // DB_OK, DB_ALREADY_EXISTS, DB_ERR, DB_INVALID_GEOMETRY, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidate
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLink, corDbIndexLookup
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -60,45 +60,25 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
   if ((cloneP != NULL) && corDbHistoryOn)
     corDbHistoryPrepare(&hist, entityP, "created", corRest.kallocP);   // the request's: every time in place
 
+  //
+  // Reject geometry a 2dsphere index would refuse (degenerate / self-
+  // intersecting polygon). mongoc gets this from its geo index on insert;
+  // the in-memory store validates via the shared GEOS engine so the broker
+  // can map it to 400 BadRequestData instead of silently storing it.
+  //
+  bool valid = corDbGeoValid(entityP, NULL, -1);
+
   {
     COR_DB_WRITE(tenantP);
 
-    CorNode* entities = corDbEntities(tenantP);
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
-    //
-    // Check for duplicate
-    //
-    // One hop via the id index instead of a walk of the whole store with a
-    // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-    // indexed, it runs exactly once for the hit and not at all for a miss;
-    // unindexed - a store that predates the index - it walks as it always did.
-    //
-    CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-    CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-    bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
-
-    for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-         eP != NULL;
-         eP = indexed ? NULL : eP->next)
+    if (corDbIndexLookup(corDbLockedStore, entityId) != NULL)
+      rc = DB_ALREADY_EXISTS;
+    else
     {
-      CorNode* idP = corTreeLookup(eP, "id");
-
-      if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-      {
-        rc = DB_ALREADY_EXISTS;
-        break;
-      }
-    }
-
-    if (rc == DB_OK)
-    {
-      //
-      // Reject geometry a 2dsphere index would refuse (degenerate / self-
-      // intersecting polygon). mongoc gets this from its geo index on insert;
-      // the in-memory store validates via the shared GEOS engine so the broker
-      // can map it to 400 BadRequestData instead of silently storing it.
-      //
-      if (!geoEntityValidate(entityP))
+      if (valid == false)
         rc = DB_INVALID_GEOMETRY;
       else if (cloneP == NULL)
       {
@@ -107,7 +87,7 @@ int corDbEntityCreate(Tenant* tenantP, const char* entityId, CorNode* entityP)
       }
       else
       {
-        corDbIndexLink(corDbStoreOf(tenantP), cloneP);
+        corDbIndexLink(corDbLockedStore, cloneP);
         corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
         corDbHistoryCreatedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corRest.kallocP);
         return DB_OK;

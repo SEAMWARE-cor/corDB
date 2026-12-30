@@ -130,11 +130,37 @@ static void recordAttr(CorNode* typeEntry, const char* attrName, CorNode* attrWr
 
 // -----------------------------------------------------------------------------
 //
+// entityRecord - an entity counted, and its attributes added, in the entry of one of its types
+//
+static void entityRecord(CorNode* result, const char* typeIri, CorNode* eP, bool details)
+{
+  CorNode* typeEntry = typeEntryLookup(result, typeIri, details);
+
+  if (details)
+  {
+    CorNode* countP = corTreeLookup(typeEntry, "entityCount");
+    if (countP != NULL) countP->value.i++;
+  }
+
+  for (CorNode* attrP = eP->value.head; attrP != NULL; attrP = attrP->next)
+  {
+    if (ldIsEntityMember(attrP)) continue;
+    recordAttr(typeEntry, attrP->name, attrP, details);
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbTypeList -
 //
 int corDbTypeList(Tenant* tenantP, bool details, CorNode** arrayPP)
 {
   COR_DB_READ(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   CorNode* result = corTreeArray(corRest.kallocP, NULL);
   *arrayPP = result;
@@ -149,37 +175,14 @@ int corDbTypeList(Tenant* tenantP, bool details, CorNode** arrayPP)
     if (typeP == NULL)
       continue;
 
-    //
-    // Normalize type → iterate strings
-    //
-    const char* typeV[16];
-    int typeN = 0;
-
     if (typeP->type == CorString)
-    {
-      typeV[typeN++] = typeP->value.s;
-    }
+      entityRecord(result, typeP->value.s, eP, details);
     else if (typeP->type == CorArray)
     {
-      for (CorNode* tN = typeP->value.head; tN != NULL && typeN < 16; tN = tN->next)
+      for (CorNode* tN = typeP->value.head; tN != NULL; tN = tN->next)
+      {
         if (tN->type == CorString)
-          typeV[typeN++] = tN->value.s;
-    }
-
-    for (int t = 0; t < typeN; t++)
-    {
-      CorNode* typeEntry = typeEntryLookup(result, typeV[t], details);
-
-      if (details)
-      {
-        CorNode* countP = corTreeLookup(typeEntry, "entityCount");
-        if (countP != NULL) countP->value.i++;
-      }
-
-      for (CorNode* attrP = eP->value.head; attrP != NULL; attrP = attrP->next)
-      {
-        if (ldIsEntityMember(attrP)) continue;
-        recordAttr(typeEntry, attrP->name, attrP, details);
+          entityRecord(result, tN->value.s, eP, details);
       }
     }
   }

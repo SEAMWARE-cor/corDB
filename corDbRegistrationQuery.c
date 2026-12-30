@@ -27,6 +27,9 @@ int corDbRegistrationQuery(Tenant* tenantP, int limit, int offset, CorNode** arr
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* registrations = corDbRegistrations(tenantP);
   // Request-arena array (freed after use), matching mongoc — a NULL (malloc)
   // array would leak its container on every cache-load.
@@ -47,6 +50,9 @@ int corDbRegistrationQuery(Tenant* tenantP, int limit, int offset, CorNode** arr
       break;
 
     CorNode* cloneP = corTreeClone(corRest.kallocP, rP);
+    if (cloneP == NULL)
+      return DB_ERR;                                   // out of memory
+
     corTreeChildAdd(resultArray, cloneP);
     added++;
     ix++;

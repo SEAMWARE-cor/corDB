@@ -37,7 +37,15 @@ static CorNode* docClone(const char* docId, CorNode* docP)
   if (cloneP == NULL)
     return NULL;
 
-  corTreeChildAdd(cloneP, corTreeString(NULL, "id", docId));
+  CorNode* idP = corTreeString(NULL, "id", docId);
+
+  if (idP == NULL)
+  {
+    corTreeFree(cloneP);
+    return NULL;
+  }
+
+  corTreeChildAdd(cloneP, idP);
 
   for (CorNode* mP = docP->value.head; mP != NULL; mP = mP->next)
   {
@@ -124,6 +132,9 @@ int corDbDocCreate(Tenant* tenantP, const char* collection, const char* docId, C
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* collP = corDbStoreDocs(corDbLockedStore, collection, true);
 
   if (collP == NULL)
@@ -167,6 +178,9 @@ int corDbDocRetrieveIn(Tenant* tenantP, const char* collection, const char* docI
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* dP = corDbDocIndexLookup(corDbLockedStore, corDbStoreDocs(corDbLockedStore, collection, false), docId, false);   // a read lock: never builds
 
   if (dP == NULL)
@@ -198,11 +212,24 @@ int corDbDocQueryIn(Tenant* tenantP, const char* collection, CorAlloc* allocP, C
 {
   COR_DB_READ(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* collP  = corDbStoreDocs(corDbLockedStore, collection, false);
   CorNode* arrayP = corTreeArray(allocP, NULL);
 
+  if (arrayP == NULL)
+    return DB_ERR;
+
   for (CorNode* dP = (collP != NULL) ? collP->value.head : NULL; dP != NULL; dP = dP->next)
-    corTreeChildAdd(arrayP, corTreeClone(allocP, dP));
+  {
+    CorNode* cloneP = corTreeClone(allocP, dP);
+
+    if (cloneP == NULL)
+      return DB_ERR;
+
+    corTreeChildAdd(arrayP, cloneP);
+  }
 
   *arrayPP = arrayP;
   return DB_OK;
@@ -220,6 +247,9 @@ int corDbDocReplace(Tenant* tenantP, const char* collection, const char* docId, 
     return DB_ERR;
 
   COR_DB_WRITE(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   CorNode* collP = corDbStoreDocs(corDbLockedStore, collection, false);
   CorNode* oldP  = corDbDocIndexLookup(corDbLockedStore, collP, docId, true);
@@ -254,6 +284,9 @@ int corDbDocDelete(Tenant* tenantP, const char* collection, const char* docId)
 
   COR_DB_WRITE(tenantP);
 
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
+
   CorNode* collP = corDbStoreDocs(corDbLockedStore, collection, false);
   CorNode* oldP  = corDbDocIndexLookup(corDbLockedStore, collP, docId, true);
 
@@ -280,6 +313,9 @@ int corDbDocMerge(Tenant* tenantP, const char* collection, const char* docId, Co
     return DB_ERR;
 
   COR_DB_WRITE(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   CorNode* collP = corDbStoreDocs(corDbLockedStore, collection, false);
   CorNode* oldP  = corDbDocIndexLookup(corDbLockedStore, collP, docId, true);

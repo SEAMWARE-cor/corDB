@@ -143,7 +143,9 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
   // at 100 000 entities a `?type=X&limit=20` that walked the rest cost 1 008 req/s while MongoDB, which stops at
   // the page, held 28 500. An unpaged query (orderBy), a count, a near query or a distance order use them all.
   //
-  int needed = dbEntityQueryNeeded(filterP);
+  // Not asked for a page that ends beyond what an int holds: that one is not bounded, as 0 says
+  //
+  int needed = ((int64_t) offset + limit <= 0x7FFFFFFF) ? dbEntityQueryNeeded(filterP) : 0;
 
   //
   // Size the candidate array. When the answer is bounded this is the bound, and
@@ -195,8 +197,13 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 #endif
     for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next) total++;
   }
-  else
+  else if (needed <= 1000)
     total = needed;
+  else                                                 // a far page: no more of them than there are entities
+  {
+    for (CorNode* eP = entities->value.head; (eP != NULL) && (total < needed); eP = eP->next)
+      ++total;
+  }
 
   DbEntityQueryCand* cands = (DbEntityQueryCand*) corAlloc(&corRest.kalloc, sizeof(DbEntityQueryCand) * (total > 0 ? total : 1));
   int                nCand = 0;
@@ -241,14 +248,18 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
       if (vcN >= 0)
       {
         //
-        // The candidates after the position's place in the store - or the last before it, backwards
+        // The candidates after the position's place in the store - or the last before it, backwards. An entity without a
+        // value of a declared attribute (it had one when the page before was made) has no place in the index: the walk
         //
         int64_t posSeq = corDbValueIndexSeq(vxP, posP);
+
+        if (posSeq < 0)
+          vcN = -1;
 
         while ((vcIx < vcN) && (vcV[vcIx].seq <= posSeq))
           ++vcIx;
 
-        if (back)
+        if (back && (vcN >= 0))
         {
           while ((vcIx > 0) && (vcV[vcIx - 1].seq >= posSeq))
             --vcIx;
@@ -491,6 +502,9 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 static int entityQuery(Tenant* tenantP, DbQueryFilter* filterP, CorNode** arrayPP, int64_t** createdAtVP, double** distVP)
 {
   COR_DB_READ(tenantP);
+
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
   return entityQueryOver(corDbStoreOf(tenantP), tenantP, corDbEntities(tenantP), filterP, arrayPP, createdAtVP, distVP);
 }

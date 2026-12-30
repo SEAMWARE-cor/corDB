@@ -234,6 +234,25 @@ static void pauseSet(const char* fmt, ...)
 
 // -----------------------------------------------------------------------------
 //
+// failedFrom - record 'seq' and every one after it may not be on the disk (failedFromSeq, failedFromHistSeq)
+//
+// The first of the failures counts until the repair: a load stops at the first record it cannot trust.
+//
+static void failedFrom(uint64_t* fromP, uint64_t seq)
+{
+  uint64_t from = __atomic_load_n(fromP, __ATOMIC_ACQUIRE);
+
+  while ((from == 0) || (seq < from))
+  {
+    if (__atomic_compare_exchange_n(fromP, &from, seq, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      return;
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistPaused -
 //
 bool corDbPersistPaused(char* reason, int reasonLen, uint64_t* sinceNsP)
@@ -252,6 +271,49 @@ bool corDbPersistPaused(char* reason, int reasonLen, uint64_t* sinceNsP)
   }
 
   return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbPersistPausedWait - wait until the pause is 'wanted' (true: engaged, false: cleared), 'ms' at most; false if it times out
+//
+// For the disk-failure tests. The pause engages on the flusher's failed sync and clears on the
+// snapshotter's repair, both on their own threads; a test thread that polls for that edge wakes on its
+// own timer and so competes for the CPU with the very threads it waits on - three brokers' worth at a
+// time under dbParallel, on a loaded CI runner the engage was seen to take a minute. This hands the CPU
+// over instead: it kicks a flush round (its failed sync is the engage) and then blocks on 'syncedCond',
+// which every flush round and every repair broadcasts, so it wakes only once such a thread has run.
+//
+bool corDbPersistPausedWait(bool wanted, int ms)
+{
+  struct timespec until;
+
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_sec  += ms / 1000;
+  until.tv_nsec += (long) (ms % 1000) * 1000000L;
+  if (until.tv_nsec >= 1000000000L)
+  {
+    until.tv_sec  += 1;
+    until.tv_nsec -= 1000000000L;
+  }
+
+  pthread_mutex_lock(&flushMutex);
+
+  kicked = true;                                        // a flush round now - its failed sync is the engage
+  pthread_cond_signal(&kickCond);
+
+  while (__atomic_load_n(&paused, __ATOMIC_ACQUIRE) != wanted)
+  {
+    if (pthread_cond_timedwait(&syncedCond, &flushMutex, &until) == ETIMEDOUT)
+      break;
+  }
+
+  bool ok = (__atomic_load_n(&paused, __ATOMIC_ACQUIRE) == wanted);
+  pthread_mutex_unlock(&flushMutex);
+
+  return ok;
 }
 
 
@@ -328,6 +390,14 @@ static bool passedBy(CorDbPersist* pP)
 
 // -----------------------------------------------------------------------------
 //
+// DROPPED - what the directory of a tenant being dropped is called, before its name; no tenant's own begins with a '.'
+//
+#define DROPPED  ".dropped-"
+
+
+
+// -----------------------------------------------------------------------------
+//
 // tenantDir - the tenant's directory name, escaped (see the top of the file); a reserved tenant's after "_r-"
 //
 static void tenantDir(const char* name, bool reserved, char* out, int outSize)
@@ -391,6 +461,28 @@ static bool writeAll(int fd, const char* buf, int n)
   }
 
   return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// syncDir - a directory's names on the disk: a file made, renamed or deleted in it is so after a power cut only then
+//
+// False: they may not be (said why). A file system that cannot sync a directory (EINVAL) has no more to give.
+//
+static bool syncDir(const char* dir)
+{
+  int  fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  bool ok = (fd >= 0) && ((fsync(fd) == 0) || (errno == EINVAL));
+
+  if (ok == false)
+    COR_E("corDB: syncing the directory '%s': %s", dir, strerror(errno));
+
+  if (fd >= 0)
+    close(fd);
+
+  return ok;
 }
 
 
@@ -520,7 +612,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
     size_t             fsize = zstd.frameSize(&buf[off], (size_t) (len - off));
     unsigned long long csize = zstd.isError(fsize) ? (0ULL - 2) : zstd.contentSize(&buf[off], fsize);
 
-    if (csize >= (0ULL - 2))
+    if (csize > 0x7FFFFFFF)                            // unknown, an error - or more than a buffer a frame is made of can hold
     {
       COR_E("corDB: '%s': a damaged zstd frame at byte %lld", path, off);
       return NULL;
@@ -528,12 +620,6 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 
     total += (long long) csize;
     off   += (long long) fsize;
-  }
-
-  if (total > 0x7FFFFFFF)
-  {
-    COR_E("corDB: '%s' holds %lld bytes - more than one file can be", path, total);
-    return NULL;
   }
 
   char* out = (char*) malloc((total > 0) ? (size_t) total : 1);
@@ -587,7 +673,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
 // While open, the file is longer than its records and the rest is zeros; recovery reads a header of
 // zeros as the end (loadFile). A finished segment is cut to its length.
 //
-#define SEG_ROLL      (1024ULL * 1024 * 1024)          // the reader's offsets are ints: no file may reach 2 GiB
+#define SEG_ROLL      (1024ULL * 1024 * 1024)
 #define SEG_HEADROOM  (256ULL * 1024 * 1024)           // address space past the roll, for the record that crosses it
 #define SEG_STEP      (4ULL * 1024 * 1024)
 #define SEG_RESERVE      (8ULL * 1024 * 1024)        // allocated ahead of the records by the flusher (segTopUp): at least,
@@ -621,8 +707,9 @@ static bool segOpen(CorDbPersist* pP, const char* kind, unsigned int n, CorDbSeg
     return false;
   }
 
-  seg.len    = (unsigned long long) st.st_size;
-  seg.alloc  = seg.len;
+  seg.len      = (unsigned long long) st.st_size;
+  seg.toppedAt = seg.len;                              // the write rate is measured from here (segTopUp)
+  seg.alloc    = seg.len;
   seg.mapLen = SEG_ROLL + SEG_HEADROOM;
 
   if (seg.len + need + SEG_STEP > seg.mapLen)
@@ -635,6 +722,9 @@ static bool segOpen(CorDbPersist* pP, const char* kind, unsigned int n, CorDbSeg
     close(seg.fd);
     return false;
   }
+
+  if (seg.len == 0)
+    pP->dirDirty = true;                               // its name goes to the disk with its first records (flushLocked)
 
   *sP = seg;
   return true;
@@ -869,6 +959,8 @@ static CompressItem*    compressV     = NULL;
 static int              compressN     = 0;
 static int              compressSize  = 0;
 static bool             compressDue   = false;        // under flushMutex: the snapshot thread has segments waiting
+static pthread_cond_t   compressedCond = PTHREAD_COND_INITIALIZER;
+static char             compressingDir[512] = "";     // under compressMutex: the directory of the one being compressed
 
 static void compressQueue(const char* path, const char* dir)
 {
@@ -900,22 +992,22 @@ static void compressQueue(const char* path, const char* dir)
   pthread_mutex_unlock(&flushMutex);
 }
 
+//
+// fileCompressed - is it? Yes, too, if it cannot be read: the log then goes on in a new segment, and that is never wrong
+//
 static bool fileCompressed(const char* path)
 {
   char head[4];
   int  fd = open(path, O_RDONLY | O_CLOEXEC);
-  bool z  = false;
 
-  if (fd >= 0)
-  {
-    z = (read(fd, head, 4) == 4) && zstdIs(head, 4);
-    close(fd);
-  }
+  if (fd < 0)
+    return (errno != ENOENT);
 
-  return z;
+  ssize_t n = read(fd, head, 4);
+
+  close(fd);
+  return (n < 0) || ((n == 4) && zstdIs(head, 4));
 }
-
-static void syncDir(const char* dir);
 
 //
 // compressFile - a finished segment compressed in place: <path>.ztmp written and synced, renamed over it
@@ -990,6 +1082,31 @@ static void compressFile(const char* path, const char* dir)
   }
 }
 
+//
+// compressForget - a directory's segments no longer wait, and none is being compressed: its names can be used again
+//
+static void compressForget(const char* dir)
+{
+  int kept = 0;
+
+  pthread_mutex_lock(&compressMutex);
+
+  for (int ix = 0; ix < compressN; ix++)
+  {
+    if (strcmp(compressV[ix].dir, dir) == 0)
+      continue;
+    if (kept != ix)
+      compressV[kept] = compressV[ix];
+    ++kept;
+  }
+  compressN = kept;
+
+  while (strcmp(compressingDir, dir) == 0)
+    pthread_cond_wait(&compressedCond, &compressMutex);
+
+  pthread_mutex_unlock(&compressMutex);
+}
+
 static void compressDrain(void)
 {
   for (;;)
@@ -997,12 +1114,18 @@ static void compressDrain(void)
     CompressItem item;
 
     pthread_mutex_lock(&compressMutex);
+    if (compressingDir[0] != 0)
+    {
+      compressingDir[0] = 0;
+      pthread_cond_broadcast(&compressedCond);
+    }
     if (compressN == 0)
     {
       pthread_mutex_unlock(&compressMutex);
       return;
     }
     item = compressV[--compressN];
+    strcpy(compressingDir, item.dir);
     pthread_mutex_unlock(&compressMutex);
 
     compressFile(item.path, item.dir);
@@ -1031,7 +1154,9 @@ static void flushLocked(CorDbPersist* pP)
   int                histFd   = pP->hist.fd;
   unsigned long long appended = pP->appended;
   int                retiredN = pP->retiredN;
+  bool               dirDirty = pP->dirDirty;
 
+  pP->dirDirty = false;
   memcpy(retired, pP->retired, retiredN * sizeof(CorDbSeg));
   pP->retiredN = 0;
   pthread_mutex_unlock(&pP->mutex);
@@ -1039,6 +1164,18 @@ static void flushLocked(CorDbPersist* pP)
   bool sync   = (syncMode != SyncNone);
   bool ok     = true;
   bool histOk = true;
+
+  //
+  // A new segment's name: records in a file the directory does not have are not there after a power cut. False: of the
+  // log or of the history - as for a retired segment below
+  //
+  if (sync && dirDirty && (syncDir(pP->dir) == false))
+  {
+    pthread_mutex_lock(&pP->mutex);
+    pP->dirDirty = true;
+    pthread_mutex_unlock(&pP->mutex);
+    ok = false;
+  }
 
   //
   // The retired segments first - they hold the older records - then the history, then the log: a
@@ -1084,7 +1221,7 @@ static void flushLocked(CorDbPersist* pP)
   unsigned long long every = (unsigned long long) corDbSnapshotEvery * 1024 * 1024;
 
   if ((pP->snapshotting == false) && (pP->sinceSnapBytes >= every) && (pP->sinceSnapBytes >= pP->lastSnapBytes))
-    pP->snapshotDue = true;
+    __atomic_store_n(&pP->snapshotDue, true, __ATOMIC_RELAXED);
 
   if (ok && histOk)
     __atomic_store_n(&pP->syncedSeq, last, __ATOMIC_RELEASE);
@@ -1094,15 +1231,15 @@ static void flushLocked(CorDbPersist* pP)
 
     //
     // What this round should have synced, from the first record not synced before it, may not be on
-    // the disk - nor, for a load that stops at the first bad record, anything after it. Set once.
+    // the disk - nor, for a load that stops at the first bad record, anything after it
     //
-    if ((ok == false) && (__atomic_load_n(&pP->failedFromSeq, __ATOMIC_ACQUIRE) == 0))
-      __atomic_store_n(&pP->failedFromSeq, __atomic_load_n(&pP->syncedSeq, __ATOMIC_ACQUIRE) + 1, __ATOMIC_RELEASE);
+    if (ok == false)
+      failedFrom(&pP->failedFromSeq, __atomic_load_n(&pP->syncedSeq, __ATOMIC_ACQUIRE) + 1);
 
     bool hist = ((histOk == false) || ((retiredOk == false) && (histFd >= 0)));
 
-    if (hist && (__atomic_load_n(&pP->failedFromHistSeq, __ATOMIC_ACQUIRE) == 0))
-      __atomic_store_n(&pP->failedFromHistSeq, __atomic_load_n(&pP->syncedHistSeq, __ATOMIC_ACQUIRE) + 1, __ATOMIC_RELEASE);
+    if (hist)
+      failedFrom(&pP->failedFromHistSeq, __atomic_load_n(&pP->syncedHistSeq, __ATOMIC_ACQUIRE) + 1);
 
     if (hist)
       __atomic_store_n(&pP->histFailed, true, __ATOMIC_RELEASE);
@@ -1133,23 +1270,6 @@ static void flushOne(CorDbPersist* pP)
   pthread_mutex_lock(&pP->ioMutex);
   flushLocked(pP);
   pthread_mutex_unlock(&pP->ioMutex);
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
-// syncDir - a rename made durable
-//
-static void syncDir(const char* dir)
-{
-  int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-
-  if (fd >= 0)
-  {
-    fsync(fd);
-    close(fd);
-  }
 }
 
 
@@ -1476,7 +1596,7 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
   ok                  = segRoll(pP, &pP->log, "log", 0);
   n                   = pP->log.n;
   seq                 = pP->seq;
-  pP->snapshotDue     = false;
+  __atomic_store_n(&pP->snapshotDue, false, __ATOMIC_RELAXED);
 
   if (ok)
   {
@@ -1633,9 +1753,23 @@ static bool snapshot(CorDbPersist* pP, uint64_t* seqP)
 
   errno = fileErr;                                     // for the message below
 
-  if ((fileErr == 0) && (rename(tmpPath, snapPath) == 0))
+  bool renamed = (fileErr == 0) && (rename(tmpPath, snapPath) == 0);
+
+  if (renamed && (syncDir(pP->dir) == false))
   {
-    syncDir(pP->dir);
+    //
+    // The snapshot may not be there after a power cut: the files it replaces stay, for the next one to delete
+    //
+    COR_E("corDB: snapshot of '%s': '%s' may not be on the disk - the log since the last snapshot is kept", pP->tenant, snapPath);
+
+    pthread_mutex_lock(&pP->ioMutex);
+    pP->snapshotting = false;
+    pthread_mutex_unlock(&pP->ioMutex);
+    return false;
+  }
+
+  if (renamed)
+  {
     dropBefore(pP, n);
 
     pthread_mutex_lock(&pP->ioMutex);                  // the flusher's counters
@@ -1681,7 +1815,7 @@ static void flushAll(void)
   bool due = false;
 
   for (CorDbPersist* pP = headP; pP != NULL; pP = walkNext(pP))
-    due = due || (pP->snapshotDue && (passedBy(pP) == false));
+    due = due || (__atomic_load_n(&pP->snapshotDue, __ATOMIC_RELAXED) && (passedBy(pP) == false));
 
   pthread_mutex_lock(&flushMutex);
   CorDbPersist* deadP = walkEnd();
@@ -1822,7 +1956,7 @@ static bool histOutRecord(HistOut* oP, const char* body, int bodyLen)
 // instances, the same lifecycle (lifeV, createdAtNs, deletedAtNs). The events come last and carry the
 // entity's types as they are now: a 'created' or 'replaced' sets them exactly, after the instances'
 // records added theirs - the types an instance was written with may be ones a replace took away since.
-// An entity with no event has the types its instances add, in the order this walk meets them.
+// An entity with no event gets its types from a "types" record, after those its instances add.
 //
 static bool histOutEntity(HistOut* oP, CorDbHistEntity* eP, CorAlloc* kaP)
 {
@@ -1854,6 +1988,22 @@ static bool histOutEntity(HistOut* oP, CorDbHistEntity* eP, CorAlloc* kaP)
     free(event.buf);
     if (ok == false)
       return false;
+  }
+
+  //
+  // No event: the types its instances were written with, and those that came with none (corDbTroeAttrsAdd)
+  //
+  if ((eP->lifeN == 0) && (types != NULL))
+  {
+    CorBinBuffer op = { NULL, 0, 0 };
+    bool         ok = corDbHistoryTypesEncode(eP->id, types, kaP, &op) && histOutRecord(oP, op.buf, op.len);
+
+    free(op.buf);
+    if (ok == false)
+    {
+      COR_E("corDB: the history of '%s' written anew: the types of an entity could not be written", oP->pP->tenant);
+      return false;
+    }
   }
 
   return true;
@@ -1889,6 +2039,28 @@ static void histDropBefore(CorDbPersist* pP, unsigned int n)
   }
 
   closedir(dirP);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// histOutUndo - the new segments deleted, renamed or not, after a failure: the next try writes them again
+//
+// From the first on: without it, what is left of the others comes after a gap (recover). None may stay: the open segment's
+// successor has the number of the first of them, and would be appended to.
+//
+static void histOutUndo(CorDbPersist* pP, unsigned int first, unsigned int last)
+{
+  char path[600];
+
+  for (unsigned int n = first; n <= last; n++)
+  {
+    filePath(pP, "hist", n, "cor", path, sizeof(path));
+    unlink(path);
+    filePath(pP, "hist", n, "tmp", path, sizeof(path));
+    unlink(path);
+  }
 }
 
 
@@ -1989,20 +2161,13 @@ static bool histRewrite(CorDbPersist* pP)
     }
   }
 
-  if (ok == false)
+  if ((ok == false) || (syncDir(pP->dir) == false))
   {
-    for (unsigned int n = out.first; n <= last; n++)   // a later try writes them again
-    {
-      filePath(pP, "hist", n, "tmp", tmpPath, sizeof(tmpPath));
-      unlink(tmpPath);
-    }
-
+    histOutUndo(pP, out.first, last);
     pthread_mutex_unlock(&storeP->histMutex);
     pthread_mutex_unlock(&pP->ioMutex);
     return false;
   }
-
-  syncDir(pP->dir);
 
   //
   // The appends go on in the last new segment; the old ones - open, retired - closed unsynced, deleted
@@ -2045,7 +2210,6 @@ static bool histRewrite(CorDbPersist* pP)
   if (ok)
   {
     histDropBefore(pP, out.first);
-    syncDir(pP->dir);
 
     if (corDbCompress)                                 // the new segments but the open one are finished
     {
@@ -2060,7 +2224,10 @@ static bool histRewrite(CorDbPersist* pP)
           pP->tenant, (unsigned long long) out.seq, last - out.first + 1, out.first, last);
   }
   else
+  {
     COR_E("corDB: the history of '%s' written anew, but its last segment does not open - the next try writes it again", pP->tenant);
+    histOutUndo(pP, out.first, last);
+  }
 
   pthread_mutex_unlock(&pP->ioMutex);
 
@@ -2088,25 +2255,47 @@ static bool repair(void)
     if (passedBy(pP))
       continue;
 
-    if (__atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE) == true)
+    //
+    // Under 'mutex': an append that fails begins the pause and then marks its log, holding it. Read without, the mark could be
+    // missed - and the pause ended with a log that no repair wrote anew
+    //
+    pthread_mutex_lock(&pP->mutex);
+    bool failed     = __atomic_load_n(&pP->failed, __ATOMIC_ACQUIRE);
+    bool histFailed = __atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&pP->mutex);
+
+    if (histFailed)
       ok = histRewrite(pP);
 
-    if (ok && (__atomic_load_n(&pP->failed, __ATOMIC_ACQUIRE) == true))
+    if (ok && failed)
     {
       uint64_t gen = __atomic_load_n(&pauseGen, __ATOMIC_ACQUIRE);
       uint64_t seq = 0;
 
       ok = snapshot(pP, &seq);
 
-      if (ok && (gen == __atomic_load_n(&pauseGen, __ATOMIC_ACQUIRE)))   // no failure since: what failed is in it
+      //
+      // No failure since: what failed is in the snapshot. Under both mutexes - a sync fails under the one, an append under the
+      // other, and one that fails now is either seen here or marks the log as failed again after this
+      //
+      pthread_mutex_lock(&pP->ioMutex);
+      pthread_mutex_lock(&pP->mutex);
+
+      bool repaired = ok && (gen == __atomic_load_n(&pauseGen, __ATOMIC_ACQUIRE));
+
+      if (repaired)
       {
-        pthread_mutex_lock(&pP->ioMutex);
         if (__atomic_load_n(&pP->syncedSeq, __ATOMIC_ACQUIRE) < seq)
           __atomic_store_n(&pP->syncedSeq, seq, __ATOMIC_RELEASE);
         __atomic_store_n(&pP->failedFromSeq, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&pP->failed, false, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&pP->ioMutex);
+      }
 
+      pthread_mutex_unlock(&pP->mutex);
+      pthread_mutex_unlock(&pP->ioMutex);
+
+      if (repaired)
+      {
         COR_I("corDB: the log of '%s' written anew from memory - every write it had failed to keep is on the disk", pP->tenant);
       }
     }
@@ -2197,7 +2386,7 @@ static void* snapshotter(void* unused)
 
     for (CorDbPersist* pP = headP; pP != NULL; pP = walkNext(pP))
     {
-      if ((pP->snapshotDue) && (passedBy(pP) == false))
+      if (__atomic_load_n(&pP->snapshotDue, __ATOMIC_RELAXED) && (passedBy(pP) == false))
         snapshot(pP, NULL);                            // claims it, or passes it by - see snapshot()
     }
 
@@ -2266,6 +2455,28 @@ static void* flusher(void* unused)
 
 // -----------------------------------------------------------------------------
 //
+// mkdirSynced - a directory made, unless it is there, and its name on the disk
+//
+static bool mkdirSynced(const char* path)
+{
+  if (mkdir(path, 0700) != 0)
+    return errno == EEXIST;
+
+  char        parent[512];
+  const char* slash = strrchr(path, '/');
+
+  if (slash == NULL)
+    snprintf(parent, sizeof(parent), ".");
+  else
+    snprintf(parent, sizeof(parent), "%.*s", (slash == path) ? 1 : (int) (slash - path), path);
+
+  return syncDir(parent);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // mkdirs - the directory and every missing parent (mkdir -p)
 //
 static bool mkdirs(const char* path)
@@ -2284,12 +2495,12 @@ static bool mkdirs(const char* path)
       continue;
 
     *sP = 0;
-    if ((mkdir(p, 0700) != 0) && (errno != EEXIST))
+    if (mkdirSynced(p) == false)
       return false;
     *sP = '/';
   }
 
-  return (mkdir(p, 0700) == 0) || (errno == EEXIST);
+  return mkdirSynced(p);
 }
 
 
@@ -2396,8 +2607,7 @@ static bool storageFormatWrite(const char* path, int version)
     return false;
   }
 
-  syncDir(corDbDir);
-  return true;
+  return syncDir(corDbDir);
 }
 
 
@@ -2600,17 +2810,21 @@ bool corDbPersistInit(void)
   pthread_cond_init(&kickCond, &attr);
   pthread_condattr_destroy(&attr);
 
-  if (pthread_create(&flusherTid, NULL, flusher, NULL) != 0)
+  int e = pthread_create(&flusherTid, NULL, flusher, NULL);
+
+  if (e != 0)
   {
-    COR_E("corDB: no flusher thread: %s", strerror(errno));
+    COR_E("corDB: no flusher thread: %s", strerror(e));
     return false;
   }
 
   pthread_setname_np(flusherTid, "corDbFlusher");     // not one of the broker's own threads, to whoever looks (top, gdb, /proc)
 
-  if (pthread_create(&snapTid, NULL, snapshotter, NULL) != 0)
+  e = pthread_create(&snapTid, NULL, snapshotter, NULL);
+
+  if (e != 0)
   {
-    COR_E("corDB: no snapshot thread: %s", strerror(errno));
+    COR_E("corDB: no snapshot thread: %s", strerror(e));
     return false;
   }
 
@@ -2626,12 +2840,12 @@ bool corDbPersistInit(void)
 //
 // histReplay - one history record into the tenant's history (corDbHistory.h)
 //
-static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
+static CorDbReplayed histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
 {
   if ((recP->op != CorDbLogHistInstance) || (recP->bodyP == NULL))
   {
     COR_E("corDB: history record %llu: op %d is not a history record", (unsigned long long) recP->seq, recP->op);
-    return false;
+    return CorDbReplayNot;
   }
 
   CorNode* idP    = corTreeLookup(recP->bodyP, "id");
@@ -2645,7 +2859,11 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
   // A temporal-API write (corDbTroeWrite.c): applied by the same code that applied it live
   //
   if (corTreeLookup(recP->bodyP, "histOp") != NULL)
-    return corDbHistoryOpApply(storeP->historyP, recP->bodyP, kaP) != -1;
+  {
+    int r = corDbHistoryOpApply(storeP->historyP, recP->bodyP, kaP);
+
+    return (r == -3) ? CorDbReplayNoMemory : ((r == -1) ? CorDbReplayNot : CorDbReplayOk);
+  }
 
   CorNode* opP = corTreeLookup(recP->bodyP, "entityOp");
 
@@ -2656,29 +2874,31 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
     //
     CorNode*         atP = corTreeLookup(recP->bodyP, "at");
     CorDbHistEntity* eP  = corDbHistoryEntity(storeP->historyP, idP->value.s, ((typeP != NULL) && (typeP->type == CorString)) ? typeP->value.s : NULL, true);
-    CorBinBuffer     scratch;
 
     if (eP == NULL)
-      return false;
+      return CorDbReplayNoMemory;
 
     if ((typeP != NULL) && (typeP->type == CorString) && (strcmp(opP->value.s, "deleted") != 0))
-      corDbHistoryEntityTypes(storeP->historyP, eP, typeP->value.s, true);   // created / replaced: exactly these
+    {
+      if (corDbHistoryEntityTypes(storeP->historyP, eP, typeP->value.s, true) == false)   // created / replaced: exactly these
+        return CorDbReplayNoMemory;
+    }
 
-    bool ok = corDbHistoryEntityEvent(eP, opP->value.s, ((atP != NULL) && (atP->type == CorInt)) ? (uint64_t) atP->value.i : 0, kaP, &scratch);
-    free(scratch.buf);                                 // replayed: it is on the disk already
-    return ok;
+    uint64_t atNs = ((atP != NULL) && (atP->type == CorInt)) ? (uint64_t) atP->value.i : 0;
+
+    return (corDbHistoryEntityEventApply(eP, opP->value.s, atNs) == true) ? CorDbReplayOk : CorDbReplayNoMemory;
   }
 
   if ((idP == NULL) || (idP->type != CorString) || (attrP == NULL) || (attrP->type != CorString) || (instP == NULL))
   {
     COR_E("corDB: history record %llu is incomplete", (unsigned long long) recP->seq);
-    return false;
+    return CorDbReplayNot;
   }
 
   CorDbHistEntity* eP = corDbHistoryEntity(storeP->historyP, idP->value.s, ((typeP != NULL) && (typeP->type == CorString)) ? typeP->value.s : NULL, true);
 
   if (eP == NULL)
-    return false;
+    return CorDbReplayNoMemory;
 
   uint64_t deletedAtNs = ((delP != NULL) && (delP->type == CorInt)) ? (uint64_t) delP->value.i : 0;
 
@@ -2694,8 +2914,10 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
     corTreeChildAdd(instP, instanceIdP);
   }
 
-  return corDbHistoryInstanceAdd(storeP->historyP, eP, attrP->value.s, ((dsP != NULL) && (dsP->type == CorString)) ? dsP->value.s : NULL,
-                                 instP, deletedAtNs, kaP) != NULL;
+  CorDbInstance* iP = corDbHistoryInstanceAdd(storeP->historyP, eP, attrP->value.s, ((dsP != NULL) && (dsP->type == CorString)) ? dsP->value.s : NULL,
+                                              instP, deletedAtNs, kaP);
+
+  return (iP != NULL) ? CorDbReplayOk : CorDbReplayNoMemory;
 }
 
 
@@ -2704,16 +2926,39 @@ static bool histReplay(CorDbStore* storeP, CorDbLogRecord* recP, CorAlloc* kaP)
 //
 // setAside - a segment after a gap: renamed <name>.torn, out of every later replay but kept
 //
-static void setAside(const char* path)
+static bool setAside(const char* path)
 {
   char torn[700];
 
   snprintf(torn, sizeof(torn), "%s.torn", path);
 
   if (rename(path, torn) == 0)
+  {
     COR_W("corDB: '%s' comes after a gap in the log - set aside as '%s', not replayed", path, torn);
-  else
-    COR_E("corDB: setting '%s' aside: %s", path, strerror(errno));
+    return true;
+  }
+
+  //
+  // Its name is the next segment's: the log would go on in it, after records that are not the log's
+  //
+  COR_E("corDB: setting '%s' aside: %s", path, strerror(errno));
+  return false;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// recordNext - the record at *offP of a file, which may be longer than an int says: a snapshot is as big as its store
+//
+static CorDbLogStatus recordNext(const char* buf, long long len, long long* offP, CorAlloc* kaP, CorDbLogRecord* recP)
+{
+  long long      left   = len - *offP;
+  int            off    = 0;
+  CorDbLogStatus status = corDbLogNext(&buf[*offP], (left > 0x7FFFFFFF) ? 0x7FFFFFFF : (int) left, &off, kaP, recP);
+
+  *offP += off;
+  return status;
 }
 
 
@@ -2763,16 +3008,20 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
     return LoadOk;
   }
 
-  if (st.st_size > 0x7FFFFFFF)                         // the reader's offsets are ints
+  //
+  // A log segment a run before this one filled, and died before it synced: its records are read, and new ones follow them.
+  // A finished segment is not synced by anybody after this
+  //
+  if ((expectP != NULL) && (syncMode != SyncNone) && (fdatasync(fd) != 0))
   {
-    COR_E("corDB: '%s' is %lld bytes - more than one file can be", path, (long long) st.st_size);
+    COR_E("corDB: fdatasync of '%s': %s", path, strerror(errno));
     close(fd);
     return LoadFail;
   }
 
-  int   len = (int) st.st_size;
-  char* buf = (char*) malloc(len);
-  int   got = 0;
+  long long len = (long long) st.st_size;
+  char*     buf = (char*) malloc(len);
+  long long got = 0;
 
   while ((buf != NULL) && (got < len))
   {
@@ -2782,7 +3031,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       continue;
     if (n <= 0)
       break;
-    got += (int) n;
+    got += n;
   }
 
   close(fd);
@@ -2810,13 +3059,13 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       return LoadFail;
 
     buf = ubuf;
-    len = (int) ulen;
+    len = ulen;
   }
 
   enum { ARENA_INIT = 64 * 1024 };
   char*          arenaBuf = (char*) malloc(ARENA_INIT);
   CorAlloc       arena;
-  int            off      = 0;
+  long long      off      = 0;
   int            failed   = 0;
   CorDbLogStatus status   = CorDbLogEnd;
   CorDbLogRecord rec;
@@ -2829,8 +3078,8 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   corAllocBufferInit(&arena, arenaBuf, ARENA_INIT, 1024 * 1024, NULL, "corDB replay");
 
-  int  recOff = 0;
-  bool gap    = false;
+  long long recOff = 0;
+  bool      gap    = false;
 
   //
   // The sequence: a log segment's records follow each other, +1 each (the first one of a replay
@@ -2838,9 +3087,10 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   // gap - pages the machine wrote out of order before it died, past the last sync - and the log ends
   // before it: replaying past a gap would build a store no write ever made.
   //
-  bool restart = false;
+  bool restart  = false;
+  bool noMemory = false;
 
-  while ((recOff = off, status = corDbLogNext(buf, len, &off, &arena, &rec)) == CorDbLogOk)
+  while ((recOff = off, status = recordNext(buf, len, &off, &arena, &rec)) == CorDbLogOk)
   {
     if (history && (expectP != NULL) && (*expectP != 0) && (recOff == 0) && (rec.seq == 1))
     {
@@ -2860,18 +3110,21 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
       *expectP = rec.seq + 1;
     }
 
+    CorDbReplayed r = (history == true) ? histReplay(storeP, &rec, &arena) : corDbReplay(storeP, &rec);
+
+    if (r == CorDbReplayNoMemory)
+    {
+      noMemory = true;
+      break;
+    }
+
+    if (r == CorDbReplayNot)
+      ++failed;                                        // said why; the next records still apply
+
     if (history == true)
-    {
-      if (histReplay(storeP, &rec, &arena) == false)
-        ++failed;
       pP->histSeq = rec.seq;
-    }
     else
-    {
-      if (corDbReplay(storeP, &rec) == false)
-        ++failed;                                      // said why; the next records still apply
       pP->seq = rec.seq;
-    }
 
     if ((++*recordsP % 1000) == 0)
       corAllocBufferReset(&arena, true);
@@ -2879,11 +3132,11 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   //
   // Zeros from a torn record to the end: the space allocated ahead of a segment's records
-  // (segAppend) - not damage, the end
+  // (segAppend) - not damage, the end. A snapshot (no expectP) is not allocated ahead: there they are damage
   //
-  bool zeros = (status == CorDbLogTorn) && (gap == false);
+  bool zeros = (status == CorDbLogTorn) && (gap == false) && (expectP != NULL);
 
-  for (int i = off; zeros && (i < len); i++)
+  for (long long i = off; zeros && (i < len); i++)
     zeros = (buf[i] == 0);
 
   corAllocBufferReset(&arena, false);
@@ -2893,12 +3146,22 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   if (restart)
     return LoadRestart;
 
+  //
+  // Not the end of the log, and nothing is cut: the next start, with the memory it takes, reads all of it
+  //
+  if (noMemory || (status == CorDbLogUnread))
+  {
+    COR_E("corDB: '%s': record %llu at byte %lld could not be %s%s - the broker does not start with a part of a store", path, (unsigned long long) rec.seq, recOff,
+          noMemory ? "applied" : "decoded", noMemory ? ": out of memory" : "");
+    return LoadFail;
+  }
+
   if (failed != 0)
     COR_W("corDB: '%s': %d records did not apply - see above", path, failed);
 
   if (compressed && ((gap && (off != 0)) || ((status == CorDbLogTorn) && (gap == false))))
   {
-    COR_E("corDB: '%s' (compressed, so whole when it was written) does not decode to its end - byte %d of %d", path, off, len);
+    COR_E("corDB: '%s' (compressed, so whole when it was written) does not decode to its end - byte %lld of %lld", path, off, len);
     return LoadFail;
   }
 
@@ -2910,7 +3173,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (gap)
   {
-    COR_W("corDB: '%s': record %llu at byte %d, after %llu - a gap; the log ends before it, and the %d bytes from there are cut",
+    COR_W("corDB: '%s': record %llu at byte %lld, after %llu - a gap; the log ends before it, and the %lld bytes from there are cut",
           path, (unsigned long long) rec.seq, off, (unsigned long long) (*expectP - 1), len - off);
     if (truncate(path, off) != 0)
     {
@@ -2935,11 +3198,11 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
 
   if (tornIsTail == false)
   {
-    COR_E("corDB: '%s': a damaged record at byte %d of %d", path, off, len);
+    COR_E("corDB: '%s': a damaged record at byte %lld of %lld", path, off, len);
     return LoadFail;
   }
 
-  COR_W("corDB: '%s': a torn record at byte %d of %d - the %d bytes after the last good record are cut", path, off, len, len - off);
+  COR_W("corDB: '%s': a torn record at byte %lld of %lld - the %lld bytes after the last good record are cut", path, off, len, len - off);
 
   if (truncate(path, off) != 0)
   {
@@ -2994,7 +3257,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
   int            histSize = 0;
   struct dirent* entryP;
 
-  while ((entryP = readdir(dirP)) != NULL)
+  while ((errno = 0, entryP = readdir(dirP)) != NULL)
   {
     unsigned int k;
 
@@ -3025,13 +3288,17 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       if (hists == histSize)
       {
         histSize = (histSize == 0) ? 16 : histSize * 2;
-        histV    = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
-        if (histV == NULL)
+
+        unsigned int* v = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
+        if (v == NULL)
         {
+          COR_E("corDB: '%s': out of memory", pP->dir);
           closedir(dirP);
           free(logV);
+          free(histV);
           return false;
         }
+        histV = v;
       }
 
       histV[hists++] = k;
@@ -3041,19 +3308,35 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       if (logs == logSize)
       {
         logSize = (logSize == 0) ? 16 : logSize * 2;
-        logV    = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
-        if (logV == NULL)
+
+        unsigned int* v = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
+        if (v == NULL)
         {
+          COR_E("corDB: '%s': out of memory", pP->dir);
           closedir(dirP);
+          free(logV);
+          free(histV);
           return false;
         }
+        logV = v;
       }
 
       logV[logs++] = k;
     }
   }
 
+  int e = errno;
+
   closedir(dirP);
+
+  if (e != 0)                                        // a file may not have been seen: a part of a store is not a store
+  {
+    COR_E("corDB: reading the directory '%s': %s", pP->dir, strerror(e));
+    free(logV);
+    free(histV);
+    return false;
+  }
+
   if (logs > 1)                                      // qsort(NULL, 0) is undefined: a store with no log yet
     qsort(logV, logs, sizeof(unsigned int), uintCompare);
 
@@ -3078,7 +3361,10 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       pP->lastSnapBytes = (unsigned long long) st.st_size;
   }
 
-  uint64_t expect = 0;
+  //
+  // The first record after a snapshot follows the snapshot's last - an empty one (records 0) does not say which that was
+  //
+  uint64_t expect = (records > 0) ? pP->seq + 1 : 0;
   bool     gap    = false;
 
   for (int i = 0; (ok == true) && (i < logs); i++)
@@ -3090,7 +3376,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
 
     if (gap)
     {
-      setAside(path);
+      ok = setAside(path);
       continue;
     }
 
@@ -3125,7 +3411,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
 
     if (gap)
     {
-      setAside(path);
+      ok = setAside(path);
       continue;
     }
 
@@ -3167,7 +3453,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
   if (ok == false)
     return false;
 
-  if (haveSnap)
+  if (haveSnap && syncDir(pP->dir))                    // renamed by a run that died before it synced the directory, perhaps
     dropBefore(pP, snapN);
 
   pP->syncedSeq     = pP->seq;
@@ -3207,14 +3493,17 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
 #endif
   if (snprintf(pP->dir, sizeof(pP->dir), "%s/%s", corDbDir, dir) >= (int) sizeof(pP->dir))
   {
-    COR_E("corDB: --dbDir '%s' too long - the tenant '%s' is NOT persistent", corDbDir, tenantP->name);
+    COR_E("corDB: --dbDir '%s' too long for the tenant '%s'", corDbDir, tenantP->name);
     free(pP);
     return NULL;
   }
 
-  if ((mkdir(pP->dir, 0700) != 0) && (errno != EEXIST))
+  //
+  // Its name is synced when it was there already, too: the run that made it may have died before it did
+  //
+  if (((mkdir(pP->dir, 0700) != 0) && (errno != EEXIST)) || (syncDir(corDbDir) == false))
   {
-    COR_E("corDB: tenant directory '%s': %s - the tenant is NOT persistent", pP->dir, strerror(errno));
+    COR_E("corDB: tenant directory '%s': %s - the tenant cannot be opened", pP->dir, strerror(errno));
     free(pP);
     return NULL;
   }
@@ -3222,10 +3511,15 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
   snprintf(pP->tenant, sizeof(pP->tenant), "%s", tenantP->name);
   pP->storeP = storeP;
 
+  //
+  // No store, then: a start ends there (corDbInit), and a broker that serves goes on without the tenant - the next request for
+  // it tries again
+  //
   if (recover(pP, storeP) == false)
   {
     COR_E("corDB: tenant '%s': its files in '%s' could not be read - the broker does not start on a store it cannot trust", tenantP->name, pP->dir);
-    exit(1);
+    free(pP);
+    return NULL;
   }
 
   //
@@ -3244,16 +3538,19 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
 
   if (segOpen(pP, "log", pP->log.n, &pP->log, 0) == false)
   {
-    COR_E("corDB: tenant '%s' is NOT persistent", tenantP->name);
+    COR_E("corDB: tenant '%s' cannot be opened - no log to keep its writes in", tenantP->name);
     free(pP);
     return NULL;
   }
 
-  pP->hist.fd = -1;
+  pP->dirDirty = true;                                 // the segments a run before this one made: their names synced in the first round
+  pP->hist.fd  = -1;
   if ((storeP->historyP != NULL) && (segOpen(pP, "hist", pP->hist.n, &pP->hist, 0) == false))
   {
-    COR_E("corDB: tenant '%s': its history is NOT persistent", tenantP->name);
-    pP->hist.fd = -1;
+    COR_E("corDB: tenant '%s' cannot be opened - no log to keep its history in", tenantP->name);
+    segFinish(&pP->log, false);
+    free(pP);
+    return NULL;
   }
 
   pthread_mutex_init(&pP->mutex, NULL);
@@ -3296,20 +3593,36 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
 
 // -----------------------------------------------------------------------------
 //
-// logPut - the record in pP->buf into the log's segment; under 'mutex'. False: not persistent (said
-// why), and the sequence number is not used - a log's numbers have no gap (loadFile reads one as the
-// end of the log)
+// logPut - the record in pP->buf, encoded or not, into the log's segment; under 'mutex'
 //
-static bool logPut(CorDbPersist* pP)
+// Not possible: the write is not persistent (said why), and the broker pauses. The sequence number is not used - a log's
+// numbers have no gap (loadFile reads one as the end of the log) - so a write that was let in before the pause gets it. That
+// one is not kept either: it may be a change of the very entity whose record is missing. The record after the last is
+// where the log fails, and what is there from now on waits for the repair (corDbPersistSyncWait).
+//
+static void logPut(CorDbPersist* pP, bool encoded)
 {
-  if (segAppend(pP, &pP->log, "log", pP->buf.buf, pP->buf.len) == false)
+  if (encoded == false)
   {
-    __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    return false;
+    COR_E("corDB: out of memory for the log of '%s' - a write is NOT persistent", pP->tenant);
+    pauseSet("out of memory for the log of %s", tenantText(pP));
+  }
+  else if (segAppend(pP, &pP->log, "log", pP->buf.buf, pP->buf.len) == false)
+    pauseSet("the log of %s could not take a record", tenantText(pP));
+  else
+  {
+    ++pP->seq;
+    pP->appended += (unsigned long long) pP->buf.len;
+    pendingP      = pP;
+    pendingSeq    = pP->seq;
+    return;
   }
 
-  pP->appended += (unsigned long long) pP->buf.len;
-  return true;
+  __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
+  failedFrom(&pP->failedFromSeq, pP->seq + 1);
+  pendingFailed = true;
+  pendingP      = pP;
+  pendingSeq    = pP->seq;
 }
 
 
@@ -3327,30 +3640,10 @@ void corDbPersistAppend(CorDbPersist* pP, CorDbLogOp op, CorNode* bodyP)
 
   pthread_mutex_lock(&pP->mutex);
 
-  uint64_t seq = pP->seq + 1;
-
   pP->buf.len = 0;
-  if (corDbLogEncode(&pP->buf, op, seq, t, bodyP) == false)
-  {
-    COR_E("corDB: out of memory for the log of '%s' - a write is NOT persistent", pP->tenant);
-    __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
-    pauseSet("out of memory for the log of %s", tenantText(pP));
-    seq = pP->seq;
-  }
-  else if (logPut(pP) == false)
-  {
-    pendingFailed = true;
-    pauseSet("the log of %s could not take a record", tenantText(pP));
-    seq = pP->seq;
-  }
-  else
-    pP->seq = seq;
+  logPut(pP, corDbLogEncode(&pP->buf, op, pP->seq + 1, t, bodyP));
 
   pthread_mutex_unlock(&pP->mutex);
-
-  pendingP   = pP;
-  pendingSeq = seq;
 }
 
 
@@ -3518,7 +3811,7 @@ int corDbPersistPreAddAttrs(CorDbPre* preP, CorNode* entityP, const char** names
 //
 void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
 {
-  if ((pP == NULL) || (pP->hist.fd < 0))
+  if (pP == NULL)
     return;
 
   uint32_t crc = corCrc32c(0, body, bodyLen);
@@ -3526,12 +3819,17 @@ void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
 
   pthread_mutex_lock(&pP->mutex);
 
+  if (pP->hist.fd < 0)                                 // no history log: looked at under 'mutex', a roll replaces the segment
+  {
+    pthread_mutex_unlock(&pP->mutex);
+    return;
+  }
+
   pP->histBuf.len = 0;
   if (corDbLogAppendEncoded(&pP->histBuf, CorDbLogHistInstance, pP->histSeq + 1, t, body, bodyLen, crc) == false)
   {
     COR_E("corDB: out of memory for the history log of '%s' - a history record is NOT persistent", pP->tenant);
     __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
     __atomic_store_n(&pP->histFailed, true, __ATOMIC_RELEASE);
     pauseSet("out of memory for the history log of %s", tenantText(pP));
   }
@@ -3540,12 +3838,26 @@ void corDbPersistHistAppend(CorDbPersist* pP, const char* body, int bodyLen)
   else
   {
     __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
     __atomic_store_n(&pP->histFailed, true, __ATOMIC_RELEASE);
     pauseSet("the history log of %s could not take a record", tenantText(pP));
   }
 
   pthread_mutex_unlock(&pP->mutex);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbPersistHistPending -
+//
+void corDbPersistHistPending(CorDbPersist* pP)
+{
+  if (pP == NULL)
+    return;
+
+  pendingP   = pP;
+  pendingSeq = 0;                                      // none of its records is in the store's log
 }
 
 
@@ -3567,6 +3879,9 @@ bool corDbPersistOn(void)
 //
 int corDbPersistPreAdd(CorDbPre* preP, CorNode* bodyP)
 {
+  if (preP->full)
+    return -1;
+
   if (preP->n == preP->size)
   {
     int size = (preP->size == 0) ? 4 : preP->size * 2;
@@ -3578,7 +3893,10 @@ int corDbPersistPreAdd(CorDbPre* preP, CorNode* bodyP)
     if (lenV != NULL) preP->lenV = lenV;
     if (crcV != NULL) preP->crcV = crcV;
     if (crcV == NULL)
+    {
+      preP->full = true;
       return -1;
+    }
 
     preP->size = size;
   }
@@ -3615,30 +3933,10 @@ void corDbPersistAppendPre(CorDbPersist* pP, CorDbLogOp op, CorDbPre* preP, int 
 
   pthread_mutex_lock(&pP->mutex);
 
-  uint64_t seq = pP->seq + 1;
-
   pP->buf.len = 0;
-  if (corDbLogAppendEncoded(&pP->buf, op, seq, t, &preP->buf.buf[preP->offV[ix]], preP->lenV[ix], preP->crcV[ix]) == false)
-  {
-    COR_E("corDB: out of memory for the log of '%s' - a write is NOT persistent", pP->tenant);
-    __atomic_store_n(&pP->failed, true, __ATOMIC_RELEASE);
-    pendingFailed = true;
-    pauseSet("out of memory for the log of %s", tenantText(pP));
-    seq = pP->seq;
-  }
-  else if (logPut(pP) == false)
-  {
-    pendingFailed = true;
-    pauseSet("the log of %s could not take a record", tenantText(pP));
-    seq = pP->seq;
-  }
-  else
-    pP->seq = seq;
+  logPut(pP, corDbLogAppendEncoded(&pP->buf, op, pP->seq + 1, t, &preP->buf.buf[preP->offV[ix]], preP->lenV[ix], preP->crcV[ix]));
 
   pthread_mutex_unlock(&pP->mutex);
-
-  pendingP   = pP;
-  pendingSeq = seq;
 }
 
 
@@ -3693,6 +3991,12 @@ static void syncWait(void* arg)
 
   while (true)
   {
+    if (passedBy(wP->pP))                              // dropped meanwhile: no flush comes, and nothing is left to keep
+    {
+      wP->synced = true;
+      break;
+    }
+
     uint64_t fromSeq     = __atomic_load_n(&wP->pP->failedFromSeq,     __ATOMIC_ACQUIRE);
     uint64_t fromHistSeq = __atomic_load_n(&wP->pP->failedFromHistSeq, __ATOMIC_ACQUIRE);
     bool     rewritten   = (__atomic_load_n(&wP->pP->histRewrites, __ATOMIC_ACQUIRE) != wP->histRewrites);
@@ -3779,6 +4083,18 @@ CorDbKeep corDbPersistSyncWait(void)
   if ((fromSeq != 0) && (w.seq >= fromSeq))
     return CorDbNotSynced;
 
+  //
+  // Its history: appended by this thread or by another one that drained it (corDbHistoryDrain) - so what tells is the
+  // log's state, not what this thread saw. With --dbSync request, a failed sync is waited out (syncWait)
+  //
+  if (__atomic_load_n(&pP->histFailed, __ATOMIC_ACQUIRE) == true)
+  {
+    if (__atomic_load_n(&pP->failedFromHistSeq, __ATOMIC_ACQUIRE) == 0)
+      return CorDbNotLogged;
+    if (syncMode != SyncRequest)
+      return CorDbNotSynced;
+  }
+
   if (syncMode != SyncRequest)
     return CorDbKept;
 
@@ -3833,28 +4149,70 @@ static bool unescape(const char* dir, char* out, int outSize)
 
 // -----------------------------------------------------------------------------
 //
+// dirDelete - a directory and the files in it; false: it is still there (errno says why)
+//
+static bool dirDelete(const char* dir)
+{
+  DIR* dirP = opendir(dir);
+
+  if (dirP == NULL)
+    return (errno == ENOENT);
+
+  struct dirent* entryP;
+  char           path[1400];
+
+  while ((entryP = readdir(dirP)) != NULL)
+  {
+    if ((strcmp(entryP->d_name, ".") == 0) || (strcmp(entryP->d_name, "..") == 0))
+      continue;
+
+    snprintf(path, sizeof(path), "%s/%s", dir, entryP->d_name);
+    if (unlink(path) != 0)
+      COR_W("corDB: '%s' not deleted: %s", path, strerror(errno));
+  }
+
+  closedir(dirP);
+  return (rmdir(dir) == 0);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistTenants - every tenant with a directory in --dbDir, created and loaded
 //
 // At start, before the broker loads its subscription and registration caches - which walk the
 // tenants it knows. The default tenant's store is built by corDbInit itself.
 //
-void corDbPersistTenants(void)
+bool corDbPersistTenants(void)
 {
   if (flusherUp == false)
-    return;
+    return true;
 
   DIR* dirP = opendir(corDbDir);
 
   if (dirP == NULL)
   {
     COR_E("corDB: --dbDir '%s': %s", corDbDir, strerror(errno));
-    return;
+    return false;
   }
+
+  bool ok = true;
 
   struct dirent* entryP;
 
-  while ((entryP = readdir(dirP)) != NULL)
+  while ((errno = 0, entryP = readdir(dirP)) != NULL)
   {
+    if (strncmp(entryP->d_name, DROPPED, sizeof(DROPPED) - 1) == 0)   // a drop that did not get to its end (corDbPersistDrop)
+    {
+      char gone[1024];
+
+      snprintf(gone, sizeof(gone), "%s/%s", corDbDir, entryP->d_name);
+      if (dirDelete(gone) == false)
+        COR_W("corDB: '%s', of a dropped tenant, not deleted: %s", gone, strerror(errno));
+      continue;
+    }
+
     if ((entryP->d_name[0] == '.') || (strcmp(entryP->d_name, "_") == 0) || (strncmp(entryP->d_name, "_storageFormat", 14) == 0))
       continue;                                        // not a tenant: the default tenant's, the storage format (and its .tmp)
 
@@ -3871,6 +4229,35 @@ void corDbPersistTenants(void)
     if (unescape(escaped, name, sizeof(name)) == false)
     {
       COR_W("corDB: '%s/%s' is not a tenant directory - left alone", corDbDir, entryP->d_name);
+      continue;
+    }
+
+    //
+    // A directory, and by the name this tenant's has: 'lost+found', at the root of a file system of its own, is not
+    //
+    char        own[512];
+    char        ownPath[1024];
+    struct stat ownStat;
+
+#if CORDB_RESERVED_TENANTS
+    tenantDir(name, reserved, own, sizeof(own));
+#else
+    tenantDir(name, false, own, sizeof(own));
+#endif
+    snprintf(ownPath, sizeof(ownPath), "%s/%s", corDbDir, entryP->d_name);
+
+    bool isOwn = (strcmp(own, entryP->d_name) == 0) && (stat(ownPath, &ownStat) == 0);
+
+    if ((isOwn == false) && (strcmp(own, entryP->d_name) == 0) && (errno != ENOENT))
+    {
+      COR_E("corDB: '%s': %s - the broker does not start without it", ownPath, strerror(errno));
+      ok = false;
+      break;
+    }
+
+    if ((isOwn == false) || (S_ISDIR(ownStat.st_mode) == 0))
+    {
+      COR_W("corDB: '%s' is not a tenant directory - left alone", ownPath);
       continue;
     }
 
@@ -3916,16 +4303,22 @@ void corDbPersistTenants(void)
 
     Tenant* tP = tenantGetOrCreate(name);
 
-    if (tP == NULL)
+    if ((tP == NULL) || (corDbStoreOf(tP) == NULL))    // built - and so loaded - now, not on the first request
     {
-      COR_E("corDB: '%s/%s': the tenant '%s' could not be created", corDbDir, entryP->d_name, name);
-      continue;
+      COR_E("corDB: '%s/%s': the tenant '%s' could not be opened - the broker does not start without it", corDbDir, entryP->d_name, name);
+      ok = false;
+      break;
     }
+  }
 
-    corDbStoreOf(tP);                                  // built - and so loaded - now, not on the first request
+  if ((entryP == NULL) && (errno != 0))              // a tenant may not have been seen
+  {
+    COR_E("corDB: reading --dbDir '%s': %s", corDbDir, strerror(errno));
+    ok = false;
   }
 
   closedir(dirP);
+  return ok;
 }
 
 
@@ -4006,6 +4399,18 @@ void corDbPersistClose(void)
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistDropping -
+//
+void corDbPersistDropping(CorDbPersist* pP)
+{
+  if (pP != NULL)
+    __atomic_store_n(&pP->dropped, true, __ATOMIC_RELEASE);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistDrop -
 //
 void corDbPersistDrop(CorDbPersist* pP)
@@ -4047,28 +4452,27 @@ void corDbPersistDrop(CorDbPersist* pP)
   pthread_mutex_unlock(&pP->mutex);
   pthread_mutex_unlock(&pP->ioMutex);
 
-  DIR* dirP = opendir(pP->dir);
+  compressForget(pP->dir);
 
-  if (dirP != NULL)
+  //
+  // Out of the tenants' directories in one step, on the disk before a file of it is deleted: whenever the broker ends, the next
+  // start has all of the tenant or nothing. What is left of it is deleted then
+  //
+  char gone[1024];
+
+  snprintf(gone, sizeof(gone), "%s/" DROPPED "%s", corDbDir, &pP->dir[strlen(corDbDir) + 1]);
+  dirDelete(gone);                                     // what an earlier drop of it left, if any
+
+  if (rename(pP->dir, gone) != 0)
   {
-    struct dirent* entryP;
-    char           path[1024];
-
-    while ((entryP = readdir(dirP)) != NULL)
-    {
-      if ((strcmp(entryP->d_name, ".") == 0) || (strcmp(entryP->d_name, "..") == 0))
-        continue;
-
-      snprintf(path, sizeof(path), "%s/%s", pP->dir, entryP->d_name);
-      if (unlink(path) != 0)
-        COR_W("corDB: dropping tenant '%s': '%s' not deleted: %s", pP->tenant, path, strerror(errno));
-    }
-
-    closedir(dirP);
+    COR_W("corDB: dropping tenant '%s': renaming its directory '%s': %s", pP->tenant, pP->dir, strerror(errno));
+    strcpy(gone, pP->dir);
   }
+  else if (syncMode != SyncNone)
+    syncDir(corDbDir);
 
-  if (rmdir(pP->dir) != 0)
-    COR_W("corDB: dropping tenant '%s': its directory '%s' not deleted: %s", pP->tenant, pP->dir, strerror(errno));
+  if (dirDelete(gone) == false)
+    COR_W("corDB: dropping tenant '%s': its directory '%s' not deleted: %s", pP->tenant, gone, strerror(errno));
   else
     COR_I("corDB: tenant '%s' dropped - its directory '%s' deleted", pP->tenant, pP->dir);
 }

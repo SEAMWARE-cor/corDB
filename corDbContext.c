@@ -6,6 +6,7 @@
 // Copyright 2026 Seamware
 // SPDX-License-Identifier: Apache-2.0
 //
+#include <stdbool.h>                                  // bool
 #include <string.h>                                   // strcmp, memset
 
 #include "corAlloc/CorAlloc.h"                        // CorAlloc
@@ -46,6 +47,21 @@ static void rowFrom(CorNode* docP, CorAlloc* allocP, DbContextRow* rowP)
 
 // -----------------------------------------------------------------------------
 //
+// memberAdd - false: the member is NULL, out of memory
+//
+static bool memberAdd(CorNode* docP, CorNode* memberP)
+{
+  if (memberP == NULL)
+    return false;
+
+  corTreeChildAdd(docP, memberP);
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbContextSave - upsert by id
 //
 int corDbContextSave(const char* id, const char* url, int kind, const char* body)
@@ -55,11 +71,14 @@ int corDbContextSave(const char* id, const char* url, int kind, const char* body
   if (docP == NULL)
     return DB_ERR;
 
-  corTreeChildAdd(docP, corTreeString(NULL, "id", id));
-  if (url != NULL)
-    corTreeChildAdd(docP, corTreeString(NULL, "url", url));
-  corTreeChildAdd(docP, corTreeInteger(NULL, "kind", kind));
-  corTreeChildAdd(docP, corTreeString(NULL, "body", (body != NULL) ? body : ""));
+  if ((memberAdd(docP, corTreeString(NULL, "id", id))                             == false) ||
+      ((url != NULL) && (memberAdd(docP, corTreeString(NULL, "url", url))         == false)) ||
+      (memberAdd(docP, corTreeInteger(NULL, "kind", kind))                        == false) ||
+      (memberAdd(docP, corTreeString(NULL, "body", (body != NULL) ? body : ""))   == false))
+  {
+    corTreeFree(docP);
+    return DB_ERR;
+  }
 
   int r = corDbDocCreate(&tenant0, "jsonldContexts", id, docP);
 

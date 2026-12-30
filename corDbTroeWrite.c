@@ -13,7 +13,7 @@
 //
 // Under the history mutex, what the writes have queued applied first. Every change is a record of the
 // history log: an added instance as any other (and an entity's 'created' event), a removal or a
-// modification as a { id, histOp, ... } record that corDbHistoryOpApply applies - live, right after
+// modification as a { id, histOp, ... } record that corDbHistoryOpApply applies - live, right before
 // logging it, and at recovery.
 //
 #include <pthread.h>                                   // pthread_mutex_lock, pthread_mutex_unlock
@@ -49,54 +49,51 @@
 
 // -----------------------------------------------------------------------------
 //
-// historyLock / historyUnlock - the tenant's history, what is queued applied, under its mutex
+// historyLock / historyUnlock - the tenant's history for a write, what is queued applied, under its mutex
+//
+// Not taken (NULL): the tenant has none, or its writes are refused - the log cannot be written (corDbStoreWriteRefused).
+// Released, the write is waited for as any other (corDbStoreKeep): it is history only, so it is the history's log that counts.
 //
 static CorDbStore* historyLock(Tenant* tenantP)
 {
-  CorDbStore* storeP = corDbStoreOf(tenantP);
-
-  if ((storeP == NULL) || (storeP->historyP == NULL))
+  if (corDbStoreWriteRefused(tenantP) == true)
     return NULL;
 
-  corDbHistoryDrain(storeP);
-  pthread_mutex_lock(&storeP->histMutex);
-  return storeP;
+  return corDbHistoryLock(tenantP);
 }
 
-static void historyUnlock(CorDbStore* storeP)
+static void historyUnlock(CorDbStore* storeP, bool written)
 {
+  if (written == true)
+    corDbPersistHistPending(storeP->persistP);
+
   pthread_mutex_unlock(&storeP->histMutex);
+  corDbStoreKeep();
 }
 
 
 
 // -----------------------------------------------------------------------------
 //
-// logTree - a record of the history log, from its tree
+// opApply - a removal or a modification: applied by the code that recovery uses too, and logged
 //
-static void logTree(CorDbStore* storeP, CorNode* treeP)
-{
-  CorBinBuffer buf = { NULL, 0, 0 };
-
-  if (corTreeBinEncode(treeP, &ldBinCodec, NULL, &buf) == true)
-    corDbPersistHistAppend(storeP->persistP, buf.buf, buf.len);
-  else
-    COR_E("corDB: a temporal write could not be encoded for the history log");
-
-  free(buf.buf);
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
-// opApply - a removal or a modification: logged, then applied by the code that recovery uses too
+// Encoded first: what cannot be logged is not done.
 //
 static int opApply(CorDbStore* storeP, CorNode* opP, CorAlloc* kaP)
 {
-  logTree(storeP, opP);
+  CorBinBuffer buf = { NULL, 0, 0 };
+  int          rc  = TROE_ERR;
 
-  return (corDbHistoryOpApply(storeP->historyP, opP, kaP) == 0) ? TROE_OK : TROE_ERR;
+  if (corTreeBinEncode(opP, &ldBinCodec, NULL, &buf) == false)
+    COR_E("corDB: out of memory for a temporal write - it is refused");
+  else if (corDbHistoryOpApply(storeP->historyP, opP, kaP) == 0)
+  {
+    corDbPersistHistAppend(storeP->persistP, buf.buf, buf.len);
+    rc = TROE_OK;
+  }
+
+  free(buf.buf);
+  return rc;
 }
 
 
@@ -189,14 +186,44 @@ static void timeSet(CorNode* instP, const char* name, uint64_t ns, CorAlloc* kaP
 
 // -----------------------------------------------------------------------------
 //
-// instancesAdd - every instance of every attribute of an EntityTemporal fragment, appended
+// Fragment - the instances of an EntityTemporal fragment, encoded, in the order given
+//
+typedef struct Fragment
+{
+  CorDbHistRecord*  recV;
+  int               recs;
+} Fragment;
+
+
+
+// -----------------------------------------------------------------------------
+//
+// fragmentEncode - every instance of every attribute of an EntityTemporal fragment; false: one is no instance, or out of memory
 //
 // Each a millisecond after the one before (createdAt = modifiedAt = the request's time + n ms), as
 // timescale does: the order they were given stays the order written.
 //
-static int instancesAdd(CorDbStore* storeP, CorDbHistEntity* eP, CorNode* rootP, CorAlloc* kaP)
+static bool fragmentEncode(Fragment* fragP, CorDbHistEntity* eP, CorNode* rootP, CorAlloc* kaP)
 {
-  uint64_t atNs = corRest.requestStartTime;
+  uint64_t    atNs  = corRest.requestStartTime;
+  const char* types = corDbHistoryEntityTypesJoined(eP, kaP);
+  int         size  = 0;
+
+  for (CorNode* attrP = rootP->value.head; attrP != NULL; attrP = attrP->next)
+  {
+    if (isAttributeMember(attrP) == false)
+      continue;
+
+    ++size;
+    for (CorNode* apiP = (attrP->type == CorArray) ? attrP->value.head : NULL; apiP != NULL; apiP = apiP->next)
+      ++size;
+  }
+
+  fragP->recs = 0;
+  fragP->recV = (CorDbHistRecord*) corAlloc(kaP, (size + 1) * sizeof(CorDbHistRecord));
+
+  if (fragP->recV == NULL)
+    return false;
 
   for (CorNode* attrP = rootP->value.head; attrP != NULL; attrP = attrP->next)
   {
@@ -214,23 +241,48 @@ static int instancesAdd(CorDbStore* storeP, CorDbHistEntity* eP, CorNode* rootP,
       CorNode*    instP     = storeForm(attrP->name, apiP, &datasetId, kaP);
 
       if (instP == NULL)
-        return TROE_ERR;
+        return false;
 
       timeSet(instP, "createdAt",  atNs, kaP);
       timeSet(instP, "modifiedAt", atNs, kaP);
       atNs += 1000000;
 
-      CorDbHistRecord rec;
-
-      if (corDbHistoryRecordEncode(eP->id, corDbHistoryEntityTypesJoined(eP, kaP), attrP->name, datasetId, instP, 0, kaP, &rec) == false)
-        return TROE_ERR;
-
-      if (corDbHistoryRecordAdd(storeP->historyP, eP, &rec) == NULL)
-        return TROE_ERR;
-
-      corDbPersistHistAppend(storeP->persistP, rec.body, rec.bodyLen);
+      if (corDbHistoryRecordEncode(eP->id, types, attrP->name, datasetId, instP, 0, kaP, &fragP->recV[fragP->recs]) == false)
+        return false;
+      ++fragP->recs;
     }
   }
+
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// fragmentAdd - the encoded instances appended, all or none: into the index, then into the history log
+//
+static int fragmentAdd(CorDbStore* storeP, CorDbHistEntity* eP, Fragment* fragP, CorAlloc* kaP)
+{
+  for (int i = 0; i < fragP->recs; i++)
+  {
+    if (corDbHistoryRecordAdd(storeP->historyP, eP, &fragP->recV[i]) != NULL)
+      continue;
+
+    while (--i >= 0)                                   // out of memory: the ones before it out again
+    {
+      CorDbHistAttr* aP = corDbHistoryAttrLookup(eP, fragP->recV[i].attrName);
+      int            ix = (aP != NULL) ? corDbHistoryInstanceIndex(aP, fragP->recV[i].instanceId, kaP) : -1;
+
+      if (ix >= 0)
+        corDbHistoryInstanceRemoveAt(eP, aP, ix);
+    }
+
+    return TROE_ERR;
+  }
+
+  for (int i = 0; i < fragP->recs; i++)
+    corDbPersistHistAppend(storeP->persistP, fragP->recV[i].body, fragP->recV[i].bodyLen);
 
   return TROE_OK;
 }
@@ -239,43 +291,38 @@ static int instancesAdd(CorDbStore* storeP, CorDbHistEntity* eP, CorNode* rootP,
 
 // -----------------------------------------------------------------------------
 //
-// typeOf - an EntityTemporal's type: the name, or the names joined by '\n' (corDbHistory.h)
+// fragmentAppend - a fragment to an entity with history (§ 11.2.3.4): its new types and its instances, or - out of memory, an
+// instance that is none - nothing
 //
-static const char* typeOf(CorNode* rootP)
+// The instances' records carry the entity's types; of a fragment with no instance, a record of its own does
+//
+static int fragmentAppend(CorDbStore* storeP, CorDbHistEntity* eP, CorNode* rootP, CorAlloc* kaP)
 {
-  CorNode* typeP = corTreeLookup(rootP, "type");
+  const char* types = corDbHistoryTypeOf(rootP);
+  int         had   = eP->typeN;
+  Fragment    frag;
+  bool        ok    = (types == NULL) || corDbHistoryEntityTypes(storeP->historyP, eP, types, false);
 
-  if (typeP == NULL)
-    return NULL;
-  if (typeP->type == CorString)
-    return typeP->value.s;
-  if (typeP->type != CorArray)
-    return NULL;
-
-  int len = 0;
-
-  for (CorNode* tP = typeP->value.head; tP != NULL; tP = tP->next)
+  if ((ok == true) && (fragmentEncode(&frag, eP, rootP, kaP) == true) && (fragmentAdd(storeP, eP, &frag, kaP) == TROE_OK))
   {
-    if (tP->type == CorString)
-      len += (int) strlen(tP->value.s) + 1;
+    if ((frag.recs > 0) || (eP->typeN == had))
+      return TROE_OK;
+
+    CorBinBuffer op = { NULL, 0, 0 };
+
+    ok = corDbHistoryTypesEncode(eP->id, types, kaP, &op);
+    if (ok == true)
+      corDbPersistHistAppend(storeP->persistP, op.buf, op.len);
+    if (op.buf != NULL) free(op.buf);
+
+    if (ok == true)
+      return TROE_OK;
   }
 
-  char* joined = (char*) corAlloc(corRest.kallocP, len + 1);
+  eP->typeN = had;                                     // the new ones were added last
+  eP->type  = (had > 0) ? eP->typeV[0] : NULL;
 
-  if (joined == NULL)
-    return NULL;
-
-  joined[0] = 0;
-  for (CorNode* tP = typeP->value.head; tP != NULL; tP = tP->next)
-  {
-    if (tP->type != CorString)
-      continue;
-    if (joined[0] != 0)
-      strcat(joined, "\n");
-    strcat(joined, tP->value.s);
-  }
-
-  return (joined[0] != 0) ? joined : NULL;
+  return TROE_ERR;
 }
 
 
@@ -297,25 +344,28 @@ int corDbTroeCreate(Tenant* tenantP, CorNode* rootP)
     return TROE_ERR;
 
   CorAlloc*        kaP     = corRest.kallocP;
-  bool             existed = (corDbHistoryEntity(storeP->historyP, idP->value.s, NULL, false) != NULL);
-  CorDbHistEntity* eP      = corDbHistoryEntity(storeP->historyP, idP->value.s, typeOf(rootP), true);
+  CorDbHistEntity* eP      = corDbHistoryEntity(storeP->historyP, idP->value.s, NULL, false);
+  bool             existed = (eP != NULL);
   int              rc      = TROE_ERR;
 
-  if (eP != NULL)
+  if (existed == true)
+    rc = fragmentAppend(storeP, eP, rootP, kaP);
+  else if ((eP = corDbHistoryEntity(storeP->historyP, idP->value.s, corDbHistoryTypeOf(rootP), true)) != NULL)
   {
-    if (existed == false)
-    {
-      CorBinBuffer event;
+    CorBinBuffer event = { NULL, 0, 0 };
+    Fragment     frag;
 
-      if (corDbHistoryEntityEvent(eP, "created", corRest.requestStartTime, kaP, &event) == true)
-        corDbPersistHistAppend(storeP->persistP, event.buf, event.len);
-      free(event.buf);
-    }
+    if ((fragmentEncode(&frag, eP, rootP, kaP) == true) && (corDbHistoryEntityEvent(eP, "created", corRest.requestStartTime, kaP, &event) == true))
+      rc = fragmentAdd(storeP, eP, &frag, kaP);
 
-    rc = instancesAdd(storeP, eP, rootP, kaP);
+    if (rc == TROE_OK)
+      corDbPersistHistAppend(storeP->persistP, event.buf, event.len);
+    else
+      corDbHistoryEntityRemove(storeP->historyP, eP);  // refused: nothing of it is in the log
+    if (event.buf != NULL) free(event.buf);
   }
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, true);
 
   if (rc != TROE_OK)
     return rc;
@@ -340,15 +390,9 @@ int corDbTroeAttrsAdd(Tenant* tenantP, const char* entityId, CorNode* rootP)
   int              rc = TROE_NOT_FOUND;
 
   if (eP != NULL)
-  {
-    const char* types = typeOf(rootP);
+    rc = fragmentAppend(storeP, eP, rootP, corRest.kallocP);
 
-    if (types != NULL)
-      corDbHistoryEntityTypes(storeP->historyP, eP, types, false);   // § 11.2.3.4: the new names added
-    rc = instancesAdd(storeP, eP, rootP, corRest.kallocP);
-  }
-
-  historyUnlock(storeP);
+  historyUnlock(storeP, rc != TROE_NOT_FOUND);
   return rc;
 }
 
@@ -388,7 +432,7 @@ int corDbTroeDelete(Tenant* tenantP, const char* entityId)
   if (corDbHistoryEntity(storeP->historyP, entityId, NULL, false) != NULL)
     rc = opApply(storeP, opTree(entityId, "entityRemoved", NULL, corRest.kallocP), corRest.kallocP);
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, rc != TROE_NOT_FOUND);
   return rc;
 }
 
@@ -422,7 +466,7 @@ int corDbTroeAttrDelete(Tenant* tenantP, const char* entityId, const char* attrN
     rc = opApply(storeP, opP, kaP);
   }
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, rc != TROE_NOT_FOUND);
   return rc;
 }
 
@@ -521,7 +565,7 @@ int corDbTroeInstanceModify(Tenant* tenantP, const char* entityId, const char* a
     }
   }
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, rc != TROE_NOT_FOUND);
   return rc;
 }
 
@@ -551,7 +595,7 @@ int corDbTroeInstanceDelete(Tenant* tenantP, const char* entityId, const char* a
     rc = opApply(storeP, opP, kaP);
   }
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, rc != TROE_NOT_FOUND);
   return rc;
 }
 
@@ -565,7 +609,7 @@ int corDbTroeInstanceDelete(Tenant* tenantP, const char* entityId, const char* a
 //
 static const char* importTypes(const TroeEvent* evP)
 {
-  const char* types = (evP->entitySnapshot != NULL) ? typeOf(evP->entitySnapshot) : NULL;
+  const char* types = (evP->entitySnapshot != NULL) ? corDbHistoryTypeOf(evP->entitySnapshot) : NULL;
 
   return (types != NULL) ? types : evP->entityType;
 }
@@ -831,7 +875,7 @@ int corDbTroeHistoryImport(const TroeEvent* listHead, int count)
     corDbPersistHistAppend(storeP->persistP, rec.body, rec.bodyLen);
   }
 
-  historyUnlock(storeP);
+  historyUnlock(storeP, true);
   return rc;
 }
 #endif  // TROE_DRIVER_HISTORY_IMPORT

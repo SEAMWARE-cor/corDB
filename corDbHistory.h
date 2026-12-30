@@ -158,7 +158,7 @@ extern CorDbHistEntity* corDbHistoryEntity(CorDbHistory* hP, const char* entityI
 // not have yet (§ 11.2.3.4); corDbHistoryEntityTypes sets them exactly (a 'created' or 'replaced'
 // event: a replace may change them) or adds them (replace false).
 //
-extern void corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* types, bool replace);
+extern bool corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* types, bool replace);
 extern const char* corDbHistoryEntityTypesJoined(CorDbHistEntity* eP, CorAlloc* kaP);
 
 
@@ -234,7 +234,7 @@ extern bool corDbHistoryEntityEvent(CorDbHistEntity* eP, const char* entityOp, u
 // ... in its two halves: the record encoded (no lock - before it), the index updated (under it)
 //
 extern bool corDbHistoryEntityEventEncode(const char* entityId, const char* entityType, const char* entityOp, uint64_t atNs, CorAlloc* kaP, CorBinBuffer* outP);
-extern void corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs);
+extern bool corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uint64_t atNs);
 
 
 
@@ -267,10 +267,21 @@ extern void           corDbHistoryInstanceRemoveAt(CorDbHistEntity* eP, CorDbHis
 extern bool           corDbHistoryInstanceReplaceAt(CorDbHistory* hP, CorDbHistAttr* aP, int ix, CorDbHistRecord* recP);
 
 //
-// corDbHistoryOpApply - a temporal-API write's record { id, histOp, ... } applied: live after logging
-// it, and at recovery. 0 done, -2 no such entity / attribute / instance, -1 malformed.
+// corDbHistoryOpApply - a temporal-API write's record { id, histOp, ... } applied: live before logging
+// it, and at recovery. 0 done, -2 no such entity / attribute / instance, -1 malformed, -3 out of memory.
 //
 extern int            corDbHistoryOpApply(CorDbHistory* hP, CorNode* opP, CorAlloc* kaP);
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbHistoryTypesEncode - the record that gives an entity types without an instance: { id, histOp: "types", type }
+//
+// types: one, or several joined by '\n'; the ones the entity lacks are added. bufP->buf is malloc'd: the caller frees it.
+// False: out of memory.
+//
+extern bool corDbHistoryTypesEncode(const char* entityId, const char* types, CorAlloc* kaP, CorBinBuffer* bufP);
 
 
 

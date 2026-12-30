@@ -9,7 +9,7 @@
 #include <stdbool.h>                                   // bool
 #include <stdint.h>                                    // uint64_t
 #include <stdlib.h>                                    // free, realloc
-#include <string.h>                                    // strcmp
+#include <string.h>                                    // strcmp, strlen, memcpy
 #include <time.h>                                      // clock_gettime
 #include <pthread.h>                                   // pthread_mutex_*
 
@@ -69,11 +69,11 @@ static bool isAttribute(CorNode* memberP)
 
 // -----------------------------------------------------------------------------
 //
-// typeOf - the entity's type as the history carries it: the name, or the names joined by '\n'
+// corDbHistoryTypeOf - see corDbHistoryWrite.h
 //
-static const char* typeOf(CorNode* entityP)
+const char* corDbHistoryTypeOf(CorNode* entityP)
 {
-  CorNode* typeP = corTreeLookup(entityP, "type");
+  CorNode* typeP = (entityP != NULL) ? corTreeLookup(entityP, "type") : NULL;
 
   if (typeP == NULL)
     return NULL;
@@ -95,20 +95,24 @@ static const char* typeOf(CorNode* entityP)
       len += (int) strlen(tP->value.s) + 1;
   }
 
-  char* joined = (char*) corAlloc(corRest.kallocP, len + 1);
+  char* joined = (len > 0) ? (char*) corAlloc(corRest.kallocP, len) : NULL;
+  int   at     = 0;
 
   if (joined == NULL)
     return NULL;
 
-  joined[0] = 0;
   for (CorNode* tP = typeP->value.head; tP != NULL; tP = tP->next)
   {
     if (tP->type != CorString)
       continue;
-    if (joined[0] != 0)
-      strcat(joined, "\n");
-    strcat(joined, tP->value.s);
+
+    int n = (int) strlen(tP->value.s);
+
+    memcpy(&joined[at], tP->value.s, n);
+    joined[at + n] = '\n';
+    at            += n + 1;
   }
+  joined[at - 1] = 0;                                // the last one's '\n'
 
   return joined;
 }
@@ -230,8 +234,11 @@ static CorDbHistItem* itemNew(const char* id, const char* type, const char* attr
 //
 // enqueue - under the tenant's write lock: lock order is history order
 //
+static __thread CorDbStore* queuedIn = NULL;            // by this thread, since corDbHistoryQueued
+
 static void enqueue(CorDbStore* storeP, CorDbHistItem* itemP)
 {
+  queuedIn = storeP;
   pthread_mutex_lock(&storeP->histQMutex);
 
   if (storeP->histQTail != NULL)
@@ -241,6 +248,21 @@ static void enqueue(CorDbStore* storeP, CorDbHistItem* itemP)
   storeP->histQTail = itemP;
 
   pthread_mutex_unlock(&storeP->histQMutex);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbHistoryQueued -
+//
+bool corDbHistoryQueued(CorDbStore* storeP)
+{
+  if (queuedIn != storeP)
+    return false;
+
+  queuedIn = NULL;
+  return true;
 }
 
 
@@ -322,6 +344,31 @@ void corDbHistoryDrain(CorDbStore* storeP)
 
 // -----------------------------------------------------------------------------
 //
+// corDbHistoryLock -
+//
+CorDbStore* corDbHistoryLock(Tenant* tenantP)
+{
+  CorDbStore* storeP = corDbStoreOf(tenantP);
+
+  if ((storeP == NULL) || (storeP->historyP == NULL))
+    return NULL;
+
+  corDbHistoryDrain(storeP);
+  pthread_mutex_lock(&storeP->histMutex);
+
+  if (storeP->historyP == NULL)                      // the tenant was dropped meanwhile (corDbHistoryDrop)
+  {
+    pthread_mutex_unlock(&storeP->histMutex);
+    return NULL;
+  }
+
+  return storeP;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // enqueueRecord / enqueueEvent - an encoded record or event, queued (its body handed over)
 //
 static void enqueueRecord(HistCtx* cP, CorDbHistRecord* recP)
@@ -376,7 +423,7 @@ static HistCtx* entityOf(CorDbStore* storeP, HistCtx* cP, CorNode* entityP)
 
   cP->storeP = storeP;
   cP->id     = idP->value.s;
-  cP->type   = typeOf(entityP);
+  cP->type   = corDbHistoryTypeOf(entityP);
 
   return cP;
 }
@@ -754,7 +801,7 @@ void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entit
   if ((idP == NULL) || (idP->type != CorString))
     return;
 
-  const char* type = typeOf(entityP);
+  const char* type = corDbHistoryTypeOf(entityP);
 
   //
   // A replace stores the whole entity, but the instances it did not write are carried over with their
@@ -795,7 +842,10 @@ void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entit
         CorDbHistRecord* v    = (CorDbHistRecord*) realloc(preP->recV, size * sizeof(CorDbHistRecord));
 
         if (v == NULL)
-          return;                                    // what is not prepared is encoded under the lock: see ...Pre
+        {
+          preP->failed = true;                       // what is not prepared is encoded under the lock: see ...Pre
+          return;
+        }
 
         preP->recV = v;
         preP->size = size;
@@ -803,6 +853,8 @@ void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entit
 
       if (corDbHistoryRecordEncode(idP->value.s, type, attrP->name, datasetOf(instP), instP, 0, kaP, &preP->recV[preP->recs]) == true)
         ++preP->recs;
+      else
+        preP->failed = true;
     }
   }
 }
@@ -900,8 +952,16 @@ void corDbHistoryDeletePrepare(CorDbHistDel* delP, const char* entityId, CorAllo
 
 void corDbHistoryDeletedPre(CorDbStore* storeP, CorDbHistDel* delP, const char* entityId)
 {
-  if ((storeP == NULL) || (storeP->historyP == NULL) || (corNgsild.troeSkip == true) || (delP->event.buf == NULL))
+  if ((storeP == NULL) || (storeP->historyP == NULL) || (corNgsild.troeSkip == true))
     return;
+
+  if (delP->event.buf == NULL)                       // not prepared (out of memory): now
+  {
+    HistCtx ctx = { storeP, entityId, NULL };
+
+    entityEvent(storeP, &ctx, "deleted", (delP->atNs != 0) ? delP->atNs : timeOf(NULL), corRest.kallocP);
+    return;
+  }
 
   enqueueEvent(storeP, entityId, NULL, "deleted", delP->atNs, delP->event.buf, delP->event.len);
   delP->event.buf = NULL;                            // the queue's now
@@ -926,14 +986,40 @@ void corDbHistoryCreatedPre(CorDbStore* storeP, CorDbHistPre* preP, CorNode* ent
 
   preparedEvent(storeP, eP, preP, kaP);
 
-  for (int i = 0; i < preP->recs; i++)
-    recordAppend(storeP, eP, &preP->recV[i]);
+  if (preP->failed == false)
+  {
+    for (int i = 0; i < preP->recs; i++)
+      recordAppend(storeP, eP, &preP->recV[i]);
+  }
 
   if (corNgsild.troeEntityOnly == false)
   {
+    for (CorNode* attrP = entityP->value.head; (preP->failed == true) && (attrP != NULL); attrP = attrP->next)
+    {
+      if (isAttribute(attrP))
+        allInstances(storeP, eP, attrP, kaP);
+    }
+
     scopeRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_SCOPE), preP->atNs, kaP);
     expiresAtRecord(storeP, eP, NULL, corTreeLookup(entityP, LD_VOCAB_EXPIRES_AT), preP->atNs, kaP);
   }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// preparedOf - is the prepared record this instance's? By its name: the record is of the request's tree, the instance of
+// the store's
+//
+static bool preparedOf(CorDbHistRecord* recP, const char* attrName, CorNode* instanceP)
+{
+  const char* datasetId = datasetOf(instanceP);
+
+  if ((recP->datasetId == NULL) != (datasetId == NULL))
+    return false;
+
+  return (strcmp(recP->attrName, attrName) == 0) && ((datasetId == NULL) || (strcmp(recP->datasetId, datasetId) == 0));
 }
 
 
@@ -977,7 +1063,7 @@ void corDbHistoryReplacedPre(CorDbStore* storeP, CorDbHistPre* preP, CorNode* ne
       if (instP->type != CorObject)
         continue;
 
-      CorDbHistRecord* recP = ((k < preP->recs) && (preP->recV[k].instanceP == instP)) ? &preP->recV[k++] : NULL;
+      CorDbHistRecord* recP = ((k < preP->recs) && preparedOf(&preP->recV[k], attrP->name, instP)) ? &preP->recV[k++] : NULL;
 
       if ((recP != NULL) && (recP->modifiedAtNs == atNs))
       {

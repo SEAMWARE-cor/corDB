@@ -19,7 +19,6 @@
 #include <pthread.h>                                 // pthread_mutex_t
 
 #include "corBase/corCrc32c.h"                       // corCrc32c
-#include "corBase/corStringSplit.h"                  // corStringSplit
 #include "corAlloc/CorAlloc.h"                       // CorAlloc
 #include "corAlloc/corAlloc.h"                       // corAlloc
 #include "corAlloc/corAllocBufferInit.h"             // corAllocBufferInit
@@ -120,11 +119,18 @@ static void declFree(IndexDecl* dP)
 // -----------------------------------------------------------------------------
 //
 // declAdd - a declaration appended (declMutex held): its strings copied. DB_OK, DB_ALREADY_EXISTS (the
-// same attribute, type and tenant), DB_BAD_INPUT (more than declMax) - errorText says which
+// same attribute, type and tenant), DB_BAD_INPUT (more than declMax), DB_ERR (out of memory) - errorText says which
 //
 static int declAdd(const char* attr, const char* type, const char* tenant, bool api, char* errorText, int errorTextLen)
 {
   IndexDecl d = { "", strdup(attr), (type != NULL)? strdup(type) : NULL, (tenant != NULL)? strdup(tenant) : NULL, api };
+
+  if ((d.attr == NULL) || ((type != NULL) && (d.type == NULL)) || ((tenant != NULL) && (d.tenant == NULL)))
+  {
+    snprintf(errorText, errorTextLen, "out of memory");
+    declFree(&d);
+    return DB_ERR;
+  }
 
   declIdSet(&d);
 
@@ -185,14 +191,17 @@ static bool storesEach(StoreFunc f, void* dataP)
 
 // -----------------------------------------------------------------------------
 //
-// rebuildIn - a store's value indexes dropped, under its write lock, and - for a declaration that covers the
-// tenant - built again at once (dataP: the declaration; NULL: built by the next query that can use them)
+// rebuildIn - a store's value indexes dropped, under its write lock, and - for a declaration (dataP), in the stores of
+// the tenants it covers - built again at once (NULL: in every store, and built by the next query that can use them)
 //
 static bool rebuildIn(Tenant* tenantP, CorDbStore* storeP, void* dataP)
 {
   IndexDecl* dP = (IndexDecl*) dataP;
 
   (void) storeP;
+
+  if ((dP != NULL) && (declCovers(dP, tenantP) == false))   // none of this store's indexes: they stay
+    return true;
 
   {
     CorDbStore* lockedP = corDbStoreWrite(tenantP);
@@ -202,7 +211,7 @@ static bool rebuildIn(Tenant* tenantP, CorDbStore* storeP, void* dataP)
     corDbStoreUnlock(&lockedP);
   }
 
-  if ((dP != NULL) && (declCovers(dP, tenantP) == true))
+  if (dP != NULL)
   {
     CorDbStore* lockedP = corDbStoreRead(tenantP);
 
@@ -337,10 +346,12 @@ static void declsLoad(void)
       if ((attrP == NULL) || (attrP->type != CorString))
         continue;
 
-      if (declAdd(attrP->value.s,
-                  ((typeP   != NULL) && (typeP->type   == CorString))? typeP->value.s   : NULL,
-                  ((tenantP != NULL) && (tenantP->type == CorString))? tenantP->value.s : NULL,
-                  true, errorText, sizeof(errorText)) == DB_BAD_INPUT)
+      int rc = declAdd(attrP->value.s,
+                       ((typeP   != NULL) && (typeP->type   == CorString))? typeP->value.s   : NULL,
+                       ((tenantP != NULL) && (tenantP->type == CorString))? tenantP->value.s : NULL,
+                       true, errorText, sizeof(errorText));
+
+      if ((rc != DB_OK) && (rc != DB_ALREADY_EXISTS))
         COR_W("corDB: the declared index of '%s' is left out: %s", attrP->value.s, errorText);
     }
   }
@@ -427,13 +438,17 @@ static bool optionParse(const char* option)
   }
   else
   {
-    char* nameV[64];
-    int   nameN = corStringSplit(text, ',', nameV, sizeof(nameV) / sizeof(nameV[0]));
-
-    for (int ix = 0; (ok == true) && (ix < nameN); ix++)
+    for (char* nameP = text; (ok == true) && (nameP != NULL);)
     {
-      if (nameV[ix][0] != 0)
-        ok = optionDeclare(nameV[ix], NULL, NULL);
+      char* commaP = strchr(nameP, ',');
+
+      if (commaP != NULL)
+        *commaP = 0;
+
+      if (nameP[0] != 0)
+        ok = optionDeclare(nameP, NULL, NULL);
+
+      nameP = (commaP != NULL)? &commaP[1] : NULL;
     }
   }
 

@@ -216,6 +216,26 @@ index whatever its candidates.
 
 Through the broker: coraine's functional suite run with `-db corDB` (`corTest`), and in coraine's CI.
 
+## Unit tests
+
+```sh
+make test                  # build and run them: obj/<build>/corDBTest
+make test T=<text>         # only those with the text in their name (<file>.<test>)
+make test-san              # under the address and undefined-behaviour sanitizers
+make test-tsan             # under the thread sanitizer
+make test-valgrind         # under valgrind: an error or a leak fails the test it is in
+make coverage              # the lines of each source file, and how many of them the tests ran
+```
+
+The tests are in `test/`, on corBase's runner (corBase's README, "Unit tests"). They call the plugin's functions as the broker
+does, without one: `test/testBroker.c` is what they need of it. A start of the store is a process of its own (`dbRun` in
+`test/testDb.h`), which ends as a broker does, or as one that crashes; `test/mocks.h` has the functions a test can replace -
+the disk that is full, the sync that fails, the memory that ends. All files are in new directories under `/tmp`.
+
+They link the sibling libraries (`../corBase`, `../corNgsild`, ...), built, and compile against the coraine checkout beside this
+one, as the plugin does. CI runs all of it for every pull request, on x86-64 and ARM. `COR_DB_TEST_STEP=<n>` makes the tests that go through
+every byte of a file, or every call of a start, take every n-th: the checkers above use it.
+
 ## Persistence
 
 On disk, in `--dbDir` (default `/var/lib/coraine/db`), and it survives a restart: every write appends its

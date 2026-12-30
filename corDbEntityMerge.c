@@ -22,6 +22,7 @@
 #include <stdbool.h>                                 // bool
 #include <string.h>                                   // strcmp
 
+#include "corLog/corLog.h"                            // COR_E
 #include "corTree/CorNode.h"                          // CorNode
 #include "corTree/corTreeLookup.h"                    // corTreeLookup
 #include "corTree/corTreeClone.h"                     // corTreeClone
@@ -33,7 +34,7 @@
 #include "corNgsild/ldEntityMerge.h"                   // LdMergeReport
 
 #include "db/DbDriver.h"                              // DB_OK, DB_NOT_FOUND, DB_INVALID_GEOMETRY, DB_CHANGED, Tenant
-#include "shared/geoMatch.h"                          // geoEntityValidateAttrs
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView, corDbModifiedAt
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexChanged
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -46,89 +47,8 @@
 
 // -----------------------------------------------------------------------------
 //
-// replaceOrAdd - graft a malloc-clone of `srcNode` into `live` under `name`,
-// replacing (and freeing) any existing same-named child.
-//
-static void replaceOrAdd(CorNode* live, const char* name, CorNode* srcNode)
-{
-  if (srcNode == NULL)
-    return;
-
-  //
-  // NULL allocator == malloc == store lifetime. In the store's form: the times its entity's createdAt
-  // gives left out (corDbSysTimes.h)
-  //
-  CorNode* clone = corDbTreeIn(srcNode, corDbCreatedAt(live, 0));
-  CorNode* old  = corTreeLookup(live, name);
-
-  if (old != NULL)
-  {
-    corTreeChildReplace(live, old, clone);
-    corTreeFree(old);
-  }
-  else
-    corTreeChildAdd(live, clone);
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
-// corDbApplyReportToLive - apply a merge report to a live stored entity.
-//
-// `merged` is the already-merged request-arena tree the report was produced
-// against; the new attribute wrappers (and refreshed modifiedAt/type/scope) are
-// copied from it into `live`. Shared by the single-entity and batch paths.
-//
-void corDbApplyReportToLive(CorNode* live, CorNode* merged, LdMergeReport* reportP)
-{
-  bool anyChange = false;
-
-  if (reportP != NULL && reportP->changes != NULL)
-  {
-    for (CorNode* change = reportP->changes->value.head; change != NULL; change = change->next)
-    {
-      CorNode* attrNameP = corTreeLookup(change, "attr");
-      CorNode* reasonP  = corTreeLookup(change, "reason");
-
-      if (attrNameP == NULL || reasonP == NULL || attrNameP->type != CorString || reasonP->type != CorString)
-        continue;
-
-      const char* attrName = attrNameP->value.s;
-      const char* reason   = reasonP->value.s;
-
-      if (strcmp(reason, "attributeDeleted") == 0)
-      {
-        CorNode* old = corTreeLookup(live, attrName);
-        if (old != NULL)
-        {
-          corTreeChildRemove(live, old);
-          corTreeFree(old);
-          anyChange = true;
-        }
-      }
-      else
-      {
-        replaceOrAdd(live, attrName, corTreeLookup(merged, attrName));
-        anyChange = true;
-      }
-    }
-  }
-
-  if (anyChange)
-  {
-    replaceOrAdd(live, LD_VOCAB_MODIFIED_AT, corTreeLookup(merged, LD_VOCAB_MODIFIED_AT));
-    replaceOrAdd(live, "type",               corTreeLookup(merged, "type"));
-    replaceOrAdd(live, LD_VOCAB_SCOPE,        corTreeLookup(merged, LD_VOCAB_SCOPE));
-  }
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
 // corDbMergedNames - the members a merge report says changed, and what a change refreshes beside them
-// (corDbApplyReportToLive: modifiedAt, type, scope); -1 when there are more than 'max'
+// (corDbMergeApply: modifiedAt, type, scope); -1 when there are more than 'max'
 //
 int corDbMergedNames(LdMergeReport* reportP, const char** names, int max)
 {
@@ -162,7 +82,7 @@ int corDbMergedNames(LdMergeReport* reportP, const char** names, int max)
 // -----------------------------------------------------------------------------
 //
 // corDbPersistMerged - the log record of a merge applied to 'live': the attributes the report
-// names, and what a change refreshes beside them (corDbApplyReportToLive) - not the entity
+// names, and what a change refreshes beside them (corDbMergeApply) - not the entity
 //
 void corDbPersistMerged(CorDbPersist* persistP, CorNode* live, LdMergeReport* reportP)
 {
@@ -183,11 +103,31 @@ void corDbPersistMerged(CorDbPersist* persistP, CorNode* live, LdMergeReport* re
 
 // -----------------------------------------------------------------------------
 //
-// mergePrepare - BEFORE the write lock: what corDbApplyReportToLive would clone into the store under it -
-// the members the report changed and, with any change, modifiedAt, type and scope - each a malloc clone
-// in the store's form (corDbSysTimes.h), the children of one request-arena object
+// prepAdd - a member cloned for the store, in the store's form (corDbSysTimes.h: the times its entity's createdAt gives left
+// out), into what corDbMergePrepare makes; false: out of memory - and all that is in it freed
 //
-static CorNode* mergePrepare(CorNode* merged, LdMergeReport* reportP)
+static bool prepAdd(CorNode* prepP, CorNode* srcP, int64_t entityCreatedAt)
+{
+  CorNode* cloneP = corDbTreeIn(srcP, entityCreatedAt);
+
+  if (cloneP == NULL)
+  {
+    COR_E("corDB: out of memory for the member '%s' of an entity", srcP->name);
+    corDbMergePrepFree(prepP);
+    return false;
+  }
+
+  corTreeChildAdd(prepP, cloneP);
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbMergePrepare - see corDbEntityMerge.h
+//
+CorNode* corDbMergePrepare(CorNode* merged, LdMergeReport* reportP)
 {
   CorNode* prepP           = corTreeObject(corRest.kallocP, NULL);
   int64_t  entityCreatedAt = corDbCreatedAt(merged, 0);
@@ -211,8 +151,8 @@ static CorNode* mergePrepare(CorNode* merged, LdMergeReport* reportP)
 
     CorNode* srcP = corTreeLookup(merged, attrNameP->value.s);
 
-    if ((srcP != NULL) && (corTreeLookup(prepP, attrNameP->value.s) == NULL))
-      corTreeChildAdd(prepP, corDbTreeIn(srcP, entityCreatedAt));
+    if ((srcP != NULL) && (corTreeLookup(prepP, attrNameP->value.s) == NULL) && (prepAdd(prepP, srcP, entityCreatedAt) == false))
+      return NULL;
   }
 
   if (anyChange)
@@ -223,8 +163,8 @@ static CorNode* mergePrepare(CorNode* merged, LdMergeReport* reportP)
     {
       CorNode* srcP = corTreeLookup(merged, refreshed[ix]);
 
-      if ((srcP != NULL) && (corTreeLookup(prepP, refreshed[ix]) == NULL))
-        corTreeChildAdd(prepP, corTreeClone(NULL, srcP));
+      if ((srcP != NULL) && (corTreeLookup(prepP, refreshed[ix]) == NULL) && (prepAdd(prepP, srcP, entityCreatedAt) == false))
+        return NULL;
     }
   }
 
@@ -235,9 +175,9 @@ static CorNode* mergePrepare(CorNode* merged, LdMergeReport* reportP)
 
 // -----------------------------------------------------------------------------
 //
-// prepFree - what mergePrepare cloned and nobody took
+// corDbMergePrepFree - what corDbMergePrepare cloned and nobody took
 //
-static void prepFree(CorNode* prepP)
+void corDbMergePrepFree(CorNode* prepP)
 {
   CorNode* mP = (prepP != NULL) ? prepP->value.head : NULL;
 
@@ -260,7 +200,7 @@ static void prepFree(CorNode* prepP)
 
 // -----------------------------------------------------------------------------
 //
-// takeOrAdd - a member mergePrepare made (already the store's) moved into the live entity, replacing (and
+// takeOrAdd - a member corDbMergePrepare made (already the store's) moved into the live entity, replacing (and
 // freeing) a same-named one
 //
 static void takeOrAdd(CorNode* live, CorNode* prepP, const char* name)
@@ -287,9 +227,9 @@ static void takeOrAdd(CorNode* live, CorNode* prepP, const char* name)
 
 // -----------------------------------------------------------------------------
 //
-// applyPrepared - corDbApplyReportToLive, with what it would clone made before the lock (mergePrepare)
+// corDbMergeApply - see corDbEntityMerge.h
 //
-static void applyPrepared(CorNode* live, CorNode* prepP, LdMergeReport* reportP)
+void corDbMergeApply(CorNode* live, CorNode* prepP, LdMergeReport* reportP)
 {
   bool anyChange = false;
 
@@ -332,7 +272,7 @@ static void applyPrepared(CorNode* live, CorNode* prepP, LdMergeReport* reportP)
 
 // -----------------------------------------------------------------------------
 //
-// changesApply - under the write lock: what mergePrepare made moved into the live entity
+// changesApply - under the write lock: what corDbMergePrepare made moved into the live entity
 //
 static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, CorNode* prepP, int64_t ifModifiedAt)
 {
@@ -351,42 +291,27 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
   const char* names[64];
   int         nameN = corDbMergedNames(reportP, names, 64);   // -1: too many to list - every attribute
 
-  if (!geoEntityValidateAttrs(mergedEntity, names, nameN))
+  if (!corDbGeoValid(mergedEntity, names, nameN))
     return DB_INVALID_GEOMETRY;
 
   COR_DB_WRITE(tenantP);
 
-  CorNode* entities = corDbEntities(tenantP);
+  if (corDbLockedStore == NULL)
+    return DB_ERR;                                     // no store: no log for it, or no memory
 
-  //
-  // One hop via the id index instead of a walk of the whole store with a
-  // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-  // indexed, it runs exactly once for the hit and not at all for a miss;
-  // unindexed - a store that predates the index - it walks as it always did.
-  //
-  CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-  CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-  bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
+  CorNode* eP = corDbIndexLookup(corDbLockedStore, entityId);
 
-  for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-       eP != NULL;
-       eP = indexed ? NULL : eP->next)
-  {
-    CorNode* idP = corTreeLookup(eP, "id");
-    if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-    {
-      if ((ifModifiedAt != 0) && (corDbModifiedAt(eP, 0) != ifModifiedAt))   // written since the caller read it
-        return DB_CHANGED;
+  if (eP == NULL)
+    return DB_NOT_FOUND;
 
-      applyPrepared(eP, prepP, reportP);
-      corDbPersistMerged(corDbLockedStore->persistP, eP, reportP);
-      corDbIndexChanged(corDbLockedStore, eP, names, nameN);   // what the type and value indexes hold of it
-      corDbHistoryMerged(corDbLockedStore, eP, reportP, corRest.kallocP);
-      return DB_OK;
-    }
-  }
+  if ((ifModifiedAt != 0) && (corDbModifiedAt(eP, 0) != ifModifiedAt))   // written since the caller read it
+    return DB_CHANGED;
 
-  return DB_NOT_FOUND;
+  corDbMergeApply(eP, prepP, reportP);
+  corDbPersistMerged(corDbLockedStore->persistP, eP, reportP);
+  corDbIndexChanged(corDbLockedStore, eP, names, nameN);   // what the type and value indexes hold of it
+  corDbHistoryMerged(corDbLockedStore, eP, reportP, corRest.kallocP);
+  return DB_OK;
 }
 
 
@@ -398,10 +323,14 @@ static int changesApply(Tenant* tenantP, const char* entityId, CorNode* mergedEn
 //
 int corDbEntityChangesApplyIf(Tenant* tenantP, const char* entityId, CorNode* mergedEntity, LdMergeReport* reportP, int64_t ifModifiedAt)
 {
-  CorNode* prepP = mergePrepare(mergedEntity, reportP);
-  int      r     = changesApply(tenantP, entityId, mergedEntity, reportP, prepP, ifModifiedAt);
+  CorNode* prepP = corDbMergePrepare(mergedEntity, reportP);
 
-  prepFree(prepP);                                    // what was not taken (not found, changed, invalid geometry)
+  if (prepP == NULL)                                  // out of memory: nothing is changed
+    return DB_ERR;
+
+  int r = changesApply(tenantP, entityId, mergedEntity, reportP, prepP, ifModifiedAt);
+
+  corDbMergePrepFree(prepP);                                    // what was not taken (not found, changed, invalid geometry)
   return r;
 }
 

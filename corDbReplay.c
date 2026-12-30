@@ -111,14 +111,14 @@ static void drop(CorNode* arrayP, const char* id)
 //
 // corDbReplay -
 //
-bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
+CorDbReplayed corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
 {
   const char* id = idOf(recP->bodyP);
 
   if (id == NULL)
   {
     COR_E("corDB: log record %llu (op %d) has no id", (unsigned long long) recP->seq, recP->op);
-    return false;
+    return CorDbReplayNot;
   }
 
   CorNode* subsP = corTreeLookup(storeP->tree, "subscriptions");
@@ -131,7 +131,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     CorNode* cloneP = corDbTreeIn(recP->bodyP, 0);   // the store's form - a record written either way
 
     if (cloneP == NULL)
-      return false;
+      return CorDbReplayNoMemory;
 
     CorNode* oldP = corDbIndexLookup(storeP, id);
 
@@ -143,7 +143,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     else
       corDbIndexLink(storeP, cloneP);
 
-    return true;
+    return CorDbReplayOk;
   }
 
   case CorDbLogAttrsPut:
@@ -157,7 +157,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     if (entityP == NULL)
     {
       COR_E("corDB: log record %llu changes attributes of '%s', which is not in the store", (unsigned long long) recP->seq, id);
-      return false;
+      return CorDbReplayNot;
     }
 
     CorNode* attrsP   = corTreeLookup(recP->bodyP, "attrs");
@@ -168,7 +168,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
       CorNode* cloneP = corDbTreeIn(mP, corDbCreatedAt(entityP, 0));
 
       if (cloneP == NULL)
-        return false;
+        return CorDbReplayNoMemory;
 
       CorNode* oldP = corTreeLookup(entityP, mP->name);
 
@@ -193,7 +193,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     }
 
     corDbIndexChanged(storeP, entityP, NULL, -1);   // what the type and value indexes hold of it
-    return true;
+    return CorDbReplayOk;
   }
 
   case CorDbLogEntityDelete:
@@ -206,13 +206,13 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
       corTreeFree(oldP);
     }
 
-    return true;
+    return CorDbReplayOk;
   }
 
-  case CorDbLogSubPut:     return put(subsP, id, recP->bodyP);
-  case CorDbLogSubDelete:  drop(subsP, id); return true;
-  case CorDbLogRegPut:     return put(regsP, id, recP->bodyP);
-  case CorDbLogRegDelete:  drop(regsP, id); return true;
+  case CorDbLogSubPut:     return put(subsP, id, recP->bodyP) ? CorDbReplayOk : CorDbReplayNoMemory;
+  case CorDbLogSubDelete:  drop(subsP, id); return CorDbReplayOk;
+  case CorDbLogRegPut:     return put(regsP, id, recP->bodyP) ? CorDbReplayOk : CorDbReplayNoMemory;
+  case CorDbLogRegDelete:  drop(regsP, id); return CorDbReplayOk;
 
   case CorDbLogDocPut:
   case CorDbLogDocDelete:
@@ -222,13 +222,13 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     if ((collNameP == NULL) || (collNameP->type != CorString))
     {
       COR_E("corDB: log record %llu: a document record without its collection", (unsigned long long) recP->seq);
-      return false;
+      return CorDbReplayNot;
     }
 
     CorNode* collP = corDbStoreDocs(storeP, collNameP->value.s, true);
 
     if (collP == NULL)
-      return false;
+      return CorDbReplayNoMemory;
 
     //
     // Through the collection's id index (corDbDocIndex.c), not put/drop's walk: a Service Execution is a
@@ -244,7 +244,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
         corDbDocIndexUnlink(storeP, collP, oldP);
         corTreeFree(oldP);
       }
-      return true;
+      return CorDbReplayOk;
     }
 
     CorNode* docP = corTreeLookup(recP->bodyP, "doc");
@@ -252,7 +252,7 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     if ((docP == NULL) || (docP->type != CorObject))
     {
       COR_E("corDB: log record %llu: a document record without its document", (unsigned long long) recP->seq);
-      return false;
+      return CorDbReplayNot;
     }
 
     docP->name = NULL;                                // an element of the collection's array, as the write stored it
@@ -260,18 +260,18 @@ bool corDbReplay(CorDbStore* storeP, CorDbLogRecord* recP)
     CorNode* cloneP = corTreeClone(NULL, docP);
 
     if (cloneP == NULL)
-      return false;
+      return CorDbReplayNoMemory;
 
     if (oldP != NULL)
       corDbDocIndexSwap(oldP, cloneP);
     else
       corDbDocIndexAppend(storeP, collP, cloneP);
 
-    return true;
+    return CorDbReplayOk;
   }
 
   default:
     COR_E("corDB: log record %llu: op %d is not one this broker writes", (unsigned long long) recP->seq, recP->op);
-    return false;
+    return CorDbReplayNot;
   }
 }

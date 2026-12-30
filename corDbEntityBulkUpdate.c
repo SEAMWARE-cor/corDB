@@ -24,6 +24,7 @@
 #include "corTree/corTreeLookup.h"                       // corTreeLookup
 
 #include "db/DbDriver.h"                                 // DB_OK, DB_NOT_FOUND, DB_ERR, Tenant
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexReplace
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -61,8 +62,14 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   CorNode** cloneV = (count > 0) ? (CorNode**) malloc(count * sizeof(CorNode*)) : NULL;
   CorNode** origV  = (count > 0) ? (CorNode**) corAlloc(&corRest.kalloc, count * sizeof(CorNode*)) : NULL;
 
-  if ((count > 0) && (cloneV == NULL))
+  if ((count > 0) && ((cloneV == NULL) || (origV == NULL)))
+  {
+    for (int i = 0; i < count; i++)
+      resultsV[i] = DB_ERR;                          // the broker reads these, not what is returned
+    if (cloneV != NULL)
+      free(cloneV);
     return DB_ERR;
+  }
 
   int ix = 0;
 
@@ -72,6 +79,8 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
 
     cloneV[ix] = ((idP != NULL) && (idP->type == CorString)) ? corDbTreeIn(inP, 0) : NULL;
     origV[ix]  = inP;                                // the request's: every time in place - for history
+
+    resultsV[ix] = corDbGeoValid(inP, NULL, -1) ? DB_OK : DB_INVALID_GEOMETRY;   // as a create of one: not stored
   }
 
   bool anyOk = false;
@@ -94,9 +103,8 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   {
     COR_DB_WRITE(tenantP);
 
-    CorNode*    entities  = corDbEntities(tenantP);
-    CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-    bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
     ix = 0;
     for (CorNode* inP = entitiesArr->value.head; inP != NULL; inP = inP->next, ix++)
@@ -111,30 +119,18 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
       //
       // Locate the existing entity by id - one hop via the id index. This walked the WHOLE
       // store for every entity of the batch, under the write lock, the same walk that cost
-      // corDbEntityBulkCreate a factor of 24. The walk stays as the fallback for a store with
-      // no index: a NULL index must not mean "not there".
+      // corDbEntityBulkCreate a factor of 24.
       //
-      CorNode* existing = indexed ? corDbIndexLookup(idxStoreP, idP->value.s) : NULL;
-
-      if (indexed == false)
-      {
-        for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next)
-        {
-          CorNode* existingId = corTreeLookup(eP, "id");
-          if (existingId != NULL && existingId->type == CorString &&
-              strcmp(existingId->value.s, idP->value.s) == 0)
-          {
-            existing = eP;
-            break;
-          }
-        }
-      }
+      CorNode* existing = corDbIndexLookup(corDbLockedStore, idP->value.s);
 
       if (existing == NULL)
       {
         resultsV[ix] = DB_NOT_FOUND;
         continue;
       }
+
+      if (resultsV[ix] == DB_INVALID_GEOMETRY)
+        continue;
 
       CorNode* cloneP = cloneV[ix];
       if (cloneP == NULL)
@@ -151,7 +147,7 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
       // Through the index, which swaps in O(1) and re-points the successor's entry, which
       // named `existing` as its predecessor - see corDbIndex.c.
       //
-      corDbIndexReplace(idxStoreP, existing, cloneP);
+      corDbIndexReplace(corDbLockedStore, existing, cloneP);
       corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, ix, cloneP);
       if (ix < hist.n)
         corDbHistoryReplacedPre(corDbLockedStore, &hist.v[ix], corDbFullView(cloneP, corRest.kallocP), corDbFullView(existing, corRest.kallocP), corRest.kallocP);

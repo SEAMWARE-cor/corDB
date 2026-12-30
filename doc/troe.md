@@ -109,7 +109,7 @@ The correction path: history otherwise comes in from current state (§ 1).
   so the order given is the order written - as timescale does. A supplied instanceId is ignored: it is
   the system's to give.
 - Every write is a record of the history log: an added instance like any other, a removal or a
-  modification `{ id, histOp, ... }` - applied by one function, live after logging it and at recovery.
+  modification `{ id, histOp, ... }` - applied by one function, live before logging it and at recovery.
 - A removed instance's record stays in the arena, unreferenced, until retention exists to reclaim it.
 - An entity's types: a list, in the order given; one renders as a string, several as an array
   (§ 5.2.6.4.2); the query's `type` matches any of them.

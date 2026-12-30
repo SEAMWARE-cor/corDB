@@ -41,4 +41,13 @@ extern void corDbGeoClose(void);
 //
 extern bool corDbGeoMatch(CorNode* entityP, DbQueryFilter* filterP, double* distanceP);
 
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbGeoValid - true if every GeoProperty value of the attributes named in nameV (nameN of them; -1: of every attribute) is a
+//                 geometry that a 2dsphere index would take
+//
+extern bool corDbGeoValid(CorNode* entityP, const char** nameV, int nameN);
+
 #endif  // CORDB_CORDBGEOMATCH_H_

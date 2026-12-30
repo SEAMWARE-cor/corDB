@@ -18,6 +18,7 @@
 #include "corRest/CorRestState.h"                        // corRest
 
 #include "db/DbDriver.h"                               // DB_OK, DB_NOT_FOUND, DB_ERR, Tenant
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbTreeOut, corDbFullView
 #include "corDB/corDbIndex.h"        // corDbIndexLookup, corDbIndexReplace
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
@@ -62,49 +63,35 @@ int corDbEntityReplace(Tenant* tenantP, const char* entityId, CorNode* newEntity
   if (corDbHistoryOn)
     corDbHistoryPrepare(&hist, newEntityP, "replaced", corRest.kallocP);   // the request's: every time in place
 
+  bool valid = corDbGeoValid(newEntityP, NULL, -1);   // as a create: geometry a 2dsphere index would refuse is not stored
+
   {
     COR_DB_WRITE(tenantP);
 
-    CorNode* entities = corDbEntities(tenantP);
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
-    //
-    // One hop via the id index instead of a walk of the whole store with a
-    // corTreeLookup per entity. The loop shape is kept so the body below is unchanged:
-    // indexed, it runs exactly once for the hit and not at all for a miss;
-    // unindexed - a store that predates the index - it walks as it always did.
-    //
-    CorDbStore* idxStoreP = corDbStoreOf(tenantP);
-    CorNode*    idxHitP   = corDbIndexLookup(idxStoreP, entityId);
-    bool        indexed   = (idxStoreP != NULL) && (idxStoreP->idToPrevEntity != NULL);
+    oldP = corDbIndexLookup(corDbLockedStore, entityId);
 
-    for (CorNode* eP = indexed ? idxHitP : entities->value.head;
-         eP != NULL;
-         eP = indexed ? NULL : eP->next)
+    if ((oldP != NULL) && (valid == true))
     {
-      CorNode* idP = corTreeLookup(eP, "id");
-
-      if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, entityId) == 0)
-      {
-        // Replace in place so the entity keeps its store (creation-order)
-        // position — a GET without orderBy stays stable and matches mongoc,
-        // which preserves createdAt on Replace.
-        //
-        // Through the index, which swaps in O(1) and re-points the successor's entry, which
-        // named the OLD node as its predecessor - see corDbIndex.c.
-        //
-        corDbIndexReplace(corDbStoreOf(tenantP), eP, cloneP);
-        corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
-        corDbHistoryReplacedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corDbFullView(eP, corRest.kallocP), corRest.kallocP);
-        oldP = eP;
-        break;
-      }
+      // Replace in place so the entity keeps its store (creation-order)
+      // position — a GET without orderBy stays stable and matches mongoc,
+      // which preserves createdAt on Replace.
+      //
+      // Through the index, which swaps in O(1) and re-points the successor's entry, which
+      // named the OLD node as its predecessor - see corDbIndex.c.
+      //
+      corDbIndexReplace(corDbLockedStore, oldP, cloneP);
+      corDbPersistAppendPre(corDbLockedStore->persistP, CorDbLogEntityPut, &pre, preIx, cloneP);
+      corDbHistoryReplacedPre(corDbLockedStore, &hist, corDbFullView(cloneP, corRest.kallocP), corDbFullView(oldP, corRest.kallocP), corRest.kallocP);
     }
   }
 
-  if (oldP == NULL)
+  if ((oldP == NULL) || (valid == false))
   {
     corTreeFree(cloneP);
-    return DB_NOT_FOUND;
+    return (oldP == NULL) ? DB_NOT_FOUND : DB_INVALID_GEOMETRY;
   }
 
   // Hand the caller a request-arena copy of the pre-replace entity (freed at

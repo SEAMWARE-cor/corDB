@@ -81,6 +81,7 @@ typedef struct CorDbPersist
   bool                  snapshotDue;
   bool                  snapshotting;                  // one is being taken: the flusher arms no other
   char                  dir[512];                      // the tenant's directory
+  bool                  dirDirty;                      // files made in it, whose names no sync of it has put on the disk yet (under 'mutex')
   char                  tenant[64];                    // the tenant's name, for the log lines
   struct CorDbStore*    storeP;                        // the store the snapshots are taken of
 
@@ -161,9 +162,18 @@ extern void corDbPersistHistAppend(CorDbPersist* persistP, const char* body, int
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistHistPending - this thread wrote history and no current state (the temporal API's writes): what
+// corDbPersistSyncWait answers for, and with --dbSync request waits for
+//
+extern void corDbPersistHistPending(CorDbPersist* persistP);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistTenants - the tenants --dbDir has directories for, created and their stores loaded
 //
-extern void corDbPersistTenants(void);
+extern bool corDbPersistTenants(void);
 
 
 
@@ -199,7 +209,8 @@ extern void corDbPersistAppendAttrs(CorDbPersist* persistP, CorNode* entityP, co
 // is written and the body copied (corDbLogBodyEncode / corDbLogAppendEncoded). Encoded under the lock,
 // the record cost a batch create of twenty entities 61 % of its throughput. Index i is the i-th
 // corDbPersistPreAdd; a body that could not be encoded (or a NULL node) has length -1, and its
-// record is then encoded under the lock as before.
+// record is then encoded under the lock as before. With no memory for the list, 'full': that body and all after it are
+// left out, so that index i stays the i-th - never another entity's body.
 //
 typedef struct CorDbPre
 {
@@ -209,9 +220,10 @@ typedef struct CorDbPre
   int*          offV;
   int*          lenV;
   uint32_t*     crcV;
+  bool          full;
 } CorDbPre;
 
-#define COR_DB_PRE(name)  CorDbPre name __attribute__((cleanup(corDbPersistPreFree))) = { { NULL, 0, 0 }, 0, 0, NULL, NULL, NULL }
+#define COR_DB_PRE(name)  CorDbPre name __attribute__((cleanup(corDbPersistPreFree))) = { { NULL, 0, 0 }, 0, 0, NULL, NULL, NULL, false }
 
 //
 // corDbPersistPreAddAttrs - an ATTRS_PUT body (corDbPersistAppendAttrs) encoded before the lock; its index,
@@ -263,12 +275,31 @@ extern bool corDbPersistPaused(char* reason, int reasonLen, uint64_t* sinceNsP);
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistPausedWait - wait until the pause is 'wanted' (true: engaged, false: cleared), 'ms' at
+// most; false if it times out. For the disk-failure tests: it kicks a flush round and blocks on the
+// sync condition, rather than polling and competing with the flusher and the snapshotter for the CPU.
+//
+extern bool corDbPersistPausedWait(bool wanted, int ms);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistClose - the flusher stopped, every buffer written and synced, a snapshot per tenant
 //
 // After the last request, with the stores still there: what is acknowledged is on the disk when
 // this returns, and the next start loads the snapshots with no log to replay (§ 5a).
 //
 extern void corDbPersistClose(void);
+
+
+
+// -----------------------------------------------------------------------------
+//
+// corDbPersistDropping - the tenant is about to be emptied (under its write lock): from here on no snapshot of it is put in place,
+// and no request waits for its sync
+//
+extern void corDbPersistDropping(CorDbPersist* pP);
 
 
 

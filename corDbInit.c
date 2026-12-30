@@ -51,8 +51,11 @@ int corDbInit(void)
   //
   // Create the store for the default tenant eagerly
   //
-  corDbTenantStore(&tenant0);
-  corDbPersistTenants();                             // and every other tenant --dbDir knows
+  if (corDbTenantStore(&tenant0) == NULL)
+    return -1;
+
+  if (corDbPersistTenants() == false)                // and every other tenant --dbDir knows
+    return -1;
 
 #if COR_FEATURE_DB_INDEXES
   //

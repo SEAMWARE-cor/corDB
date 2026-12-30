@@ -23,14 +23,12 @@
 #define RING_SIZE 256
 
 #include <stddef.h>                                       // NULL
-#include <string.h>                                       // memset, strcpy
+#include <string.h>                                       // memset, memcpy, strlen
 #include <pthread.h>                                      // pthread_mutex_*
-#include <stdlib.h>                                       // strtol — unused but safe
-#include <stdio.h>                                        // snprintf
+#include <stdlib.h>                                       // malloc, free
 
-#include "corAlloc/corAlloc.h"                            // corAllocBufferInit
-#include "corAlloc/corAlloc.h"                           // corAlloc
-#include "corAlloc/corAllocStrdup.h"                      // corAllocStrdup
+#include "corLog/corLog.h"                                // COR_E
+#include "corAlloc/CorAlloc.h"                            // CorAlloc
 #include "corTree/corTreeBuilder.h"                       // corTreeArray, corTreeObject, corTreeString, corTreeInteger, corTreeChildAdd
 #include "corTree/CorNode.h"                              // CorNode
 
@@ -44,18 +42,19 @@
 // Captured event - simplified copy-out of TroeEvent.
 //
 // We don't keep the original TroeEvent because its allocator is
-// per-request and gets reset. Strings get corAllocStrdup'd and the snapshot
-// corTreeClone'd onto the plugin's own allocator.
+// per-request and gets reset. The strings are copied into one malloc, freed when
+// the slot is written again.
 //
 typedef struct
 {
   bool         used;
   TroeOp       op;
   uint64_t     modifiedAtNs;
-  char*        entityId;        // strdup
-  char*        entityType;      // strdup
-  char*        attrName;        // strdup, NULL for entity-level
-  char*        datasetId;       // strdup, may be NULL
+  char*        strings;         // malloc: the four below point into it
+  const char*  entityId;
+  const char*  entityType;
+  const char*  attrName;        // NULL for entity-level
+  const char*  datasetId;       // may be NULL
   // Snapshots aren't kept here in the first cut — the plugin captures the
   // metadata that's cheap and observable. Adding cloned snapshots is a
   // follow-up if functests need them.
@@ -71,8 +70,6 @@ static CapturedEvent     ring[RING_SIZE];
 static int               ringHead  = 0;     // next slot to write
 static int               ringCount = 0;     // number of valid entries (0..RING_SIZE)
 static pthread_mutex_t   corDbTroeMutex = PTHREAD_MUTEX_INITIALIZER;
-static CorAlloc          corDbTroeAlloc;
-static char              corDbTroeAllocBuf[64 * 1024];
 
 
 
@@ -82,11 +79,25 @@ static char              corDbTroeAllocBuf[64 * 1024];
 //
 static int corDbTroeInit(void)
 {
-  corAllocBufferInit(&corDbTroeAlloc, corDbTroeAllocBuf, sizeof(corDbTroeAllocBuf), 16 * 1024, NULL, "troeCorDb");
   return TROE_OK;
 }
 
-static void corDbTroeClose(void) { }
+static void corDbTroeClose(void)
+{
+  pthread_mutex_lock(&corDbTroeMutex);
+
+  for (int ix = 0; ix < RING_SIZE; ix++)
+  {
+    if (ring[ix].strings != NULL)
+      free(ring[ix].strings);
+  }
+
+  memset(ring, 0, sizeof(ring));
+  ringHead  = 0;
+  ringCount = 0;
+
+  pthread_mutex_unlock(&corDbTroeMutex);
+}
 
 
 
@@ -96,23 +107,56 @@ static void corDbTroeClose(void) { }
 //
 static void captureEvent(const TroeEvent* evP)
 {
+  const char* sV[4]   = { evP->entityId, evP->entityType, evP->attrName, evP->datasetId };
+  size_t      lenV[4] = { 0, 0, 0, 0 };
+  size_t      total   = 0;
+  const char* outV[4] = { NULL, NULL, NULL, NULL };
+
+  for (int i = 0; i < 4; i++)
+  {
+    lenV[i]  = (sV[i] != NULL) ? strlen(sV[i]) + 1 : 0;
+    total   += lenV[i];
+  }
+
+  char* strings = (total > 0) ? (char*) malloc(total) : NULL;
+  char* p       = strings;
+
+  if ((strings == NULL) && (total > 0))
+    COR_E("ramDB: out of memory for the names of an event");
+
+  for (int i = 0; (i < 4) && (strings != NULL); i++)
+  {
+    if (sV[i] == NULL)
+      continue;
+
+    memcpy(p, sV[i], lenV[i]);
+    outV[i] = p;
+    p      += lenV[i];
+  }
+
   pthread_mutex_lock(&corDbTroeMutex);
 
   CapturedEvent* slot = &ring[ringHead];
+  char*          oldP = slot->strings;
+
   memset(slot, 0, sizeof(*slot));
 
   slot->used         = true;
   slot->op           = evP->op;
   slot->modifiedAtNs = evP->modifiedAtNs;
-  slot->entityId     = (evP->entityId != NULL)   ? corAllocStrdup(&corDbTroeAlloc, evP->entityId)   : NULL;
-  slot->entityType   = (evP->entityType != NULL) ? corAllocStrdup(&corDbTroeAlloc, evP->entityType) : NULL;
-  slot->attrName     = (evP->attrName != NULL)   ? corAllocStrdup(&corDbTroeAlloc, evP->attrName)   : NULL;
-  slot->datasetId    = (evP->datasetId != NULL)  ? corAllocStrdup(&corDbTroeAlloc, evP->datasetId)  : NULL;
+  slot->strings      = strings;
+  slot->entityId     = outV[0];
+  slot->entityType   = outV[1];
+  slot->attrName     = outV[2];
+  slot->datasetId    = outV[3];
 
   ringHead = (ringHead + 1) % RING_SIZE;
   if (ringCount < RING_SIZE) ringCount++;
 
   pthread_mutex_unlock(&corDbTroeMutex);
+
+  if (oldP != NULL)
+    free(oldP);
 }
 
 

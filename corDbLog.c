@@ -35,9 +35,11 @@ static const unsigned char VERSION = 1;
 //
 // room - make sure outP can take n more bytes
 //
-static bool room(CorBinBuffer* outP, int n)
+static bool room(CorBinBuffer* outP, long long n)
 {
-  if (outP->len + n <= outP->size)
+  long long need = outP->len + n;
+
+  if (need <= outP->size)
     return true;
 
   //
@@ -45,7 +47,6 @@ static bool room(CorBinBuffer* outP, int n)
   // past 1 GiB overflowed to zero and the loop below never ended - a snapshot of a million entities
   // hung the broker's stop
   //
-  long long need = (long long) outP->len + n;
   long long size = (outP->size == 0) ? 4096 : outP->size;
 
   if (need > 0x7FFFFFFF)
@@ -144,7 +145,7 @@ bool corDbLogBodyEncode(CorBinBuffer* outP, CorNode* bodyP, int* lenP, uint32_t*
 //
 bool corDbLogAppendEncoded(CorBinBuffer* outP, CorDbLogOp op, uint64_t seq, uint64_t sysTimeNs, const char* body, int bodyLen, uint32_t bodyCrc)
 {
-  if (room(outP, COR_DB_LOG_HEADER_LEN + bodyLen) == false)
+  if (room(outP, (long long) COR_DB_LOG_HEADER_LEN + bodyLen) == false)
     return false;
 
   char* h = &outP->buf[outP->len];
@@ -198,7 +199,7 @@ CorDbLogStatus corDbLogNext(const char* buf, int len, int* offsetP, CorAlloc* ka
 
     recP->bodyP = corTreeBinDecode(&h[COR_DB_LOG_HEADER_LEN], (int) bodyLen, &ldBinCodec, NULL, kaP, &error);
     if (recP->bodyP == NULL)
-      return CorDbLogTorn;                           // a CRC-valid record that does not decode: a bug, not a torn write - stop all the same
+      return CorDbLogUnread;
   }
 
   *offsetP = off + COR_DB_LOG_HEADER_LEN + (int) bodyLen;

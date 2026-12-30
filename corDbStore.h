@@ -172,6 +172,15 @@ extern void        corDbStoreUnlock(CorDbStore** storePP);
 
 // -----------------------------------------------------------------------------
 //
+// corDbStoreKeep - the wait and the 503 of corDbStoreUnlock, for a write under another lock than the store's: the temporal
+// API's (corDbTroeWrite.c), its lock released
+//
+extern void        corDbStoreKeep(void);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbStoreWriteRefused - is a write to the tenant's store refused: the broker is paused (corDbPersistPaused)
 //
 // The first thing every write does - before it allocates or locks anything:

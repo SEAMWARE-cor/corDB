@@ -60,7 +60,8 @@ typedef enum CorDbLogStatus
 {
   CorDbLogOk,                   // *recP filled, *offsetP past the record
   CorDbLogEnd,                  // no bytes left
-  CorDbLogTorn                  // a short record or a bad CRC at *offsetP: everything from here is to be truncated
+  CorDbLogTorn,                 // a short record or a bad CRC at *offsetP: everything from here is to be truncated
+  CorDbLogUnread                // a whole record at *offsetP that does not decode - out of memory, or a body no corDB wrote: nothing to truncate
 } CorDbLogStatus;
 
 enum { COR_DB_LOG_HEADER_LEN = 28 };

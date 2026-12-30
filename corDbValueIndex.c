@@ -956,6 +956,11 @@ static CorDbValueIndex* indexBuild(CorDbStore* storeP, Tenant* tenantP)
 
   if ((vxP->declV == NULL) || (declN < 0))
   {
+    for (int ix = 0; ix < declN; ix++)
+    {
+      free(declV[ix].attr);
+      free(declV[ix].type);
+    }
     free(declV);
     indexFree(vxP);
     return NULL;

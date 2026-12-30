@@ -19,8 +19,9 @@
 
 #include <stddef.h>                                       // NULL
 #include <stdint.h>                                       // int64_t
-#include <string.h>                                       // strcmp
+#include <string.h>                                       // strcmp, memset
 
+#include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbEntityCopy, corDbEntityCopyFinish, corDbFullView
 #include "corDB/corDbIndex.h"                         // corDbIndexLookup, corDbIndexChanged
 #include <stdlib.h>                                       // calloc, free
@@ -28,6 +29,7 @@
 #include "corTree/corTreeFree.h"                          // corTreeFree
 #include "corTree/corTreeChildReplace.h"                  // corTreeChildReplace
 #include "corTree/corTreeBuilder.h"                       // corTreeChildAdd, corTreeChildRemove
+#include "corLog/corLog.h"                            // COR_E
 #include "corTree/CorNode.h"                              // CorNode
 #include "corTree/corTreeClone.h"                         // corTreeClone
 #include "corTree/corTreeLookup.h"                        // corTreeLookup
@@ -40,24 +42,58 @@
 #include "corDB/corDbPersist.h"                      // corDbPersistAppend
 #include "corDB/corDbHistoryWrite.h"                 // corDbHistoryCreated, ...Replaced, ...Merged, ...Deleted
 #include "corDB/corDbStore.h"              // corDbEntities
-#include "corDB/corDbEntityMerge.h"        // corDbApplyReportToLive
+#include "corDB/corDbEntityMerge.h"        // corDbMergePrepare, corDbMergeApply, corDbMergedNames
 #include "corDB/corDbEntityBulkMerge.h"    // Own interface
 
 
 
 // -----------------------------------------------------------------------------
 //
-// liveById - locate the live stored entity with the given id
+// firstSlots - firstV[k]: the first slot with the id of slot k, -1: it is the first (or has no id)
 //
-static CorNode* liveById(CorNode* entities, const char* id)
+// An open-addressed table of the slots that came first, at most half full, in the request's memory. The hashes are compared before
+// the ids: a string compare is for ids that are equal, or as good as never. false: out of memory
+//
+static bool firstSlots(const char** idV, int* firstV, int n)
 {
-  for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next)
+  unsigned int size = 4;
+
+  while (size < 2 * (unsigned int) n)
+    size *= 2;
+
+  int*          tableV = (int*)          corAlloc(&corRest.kalloc, sizeof(int)          * size);
+  unsigned int* hashV  = (unsigned int*) corAlloc(&corRest.kalloc, sizeof(unsigned int) * n);
+
+  if ((tableV == NULL) || (hashV == NULL))
+    return false;
+
+  memset(tableV, 0xFF, sizeof(int) * size);              // -1: free
+
+  for (int k = 0; k < n; k++)
   {
-    CorNode* idP = corTreeLookup(eP, "id");
-    if (idP != NULL && idP->type == CorString && strcmp(idP->value.s, id) == 0)
-      return eP;
+    firstV[k] = -1;
+
+    if (idV[k] == NULL)
+      continue;
+
+    unsigned int hash = 5381;                            // djb2
+
+    for (const char* cP = idV[k]; *cP != 0; cP++)
+      hash = hash * 33 + (unsigned char) *cP;
+
+    unsigned int ix = (hash ^ (hash >> 16)) & (size - 1);
+
+    while ((tableV[ix] != -1) && ((hashV[tableV[ix]] != hash) || (strcmp(idV[tableV[ix]], idV[k]) != 0)))
+      ix = (ix + 1) & (size - 1);
+
+    hashV[k] = hash;
+    if (tableV[ix] == -1)
+      tableV[ix] = k;
+    else
+      firstV[k] = tableV[ix];
   }
-  return NULL;
+
+  return true;
 }
 
 
@@ -95,44 +131,43 @@ int corDbEntityBulkRetrieve(Tenant* tenantP, CorNode* fragmentsArr, CorNode** ta
   int*         firstV     = (int*)         corAlloc(&corRest.kalloc, sizeof(int)     * n);
   int64_t*     createdAtV = (int64_t*)     corAlloc(&corRest.kalloc, sizeof(int64_t) * n);
 
+  if ((idV == NULL) || (firstV == NULL) || (createdAtV == NULL))
+    return DB_ERR;
+
   int k = 0;
   for (CorNode* fragP = fragmentsArr->value.head; fragP != NULL; fragP = fragP->next, k++)
   {
     CorNode* idP = corTreeLookup(fragP, "id");
 
     idV[k]        = ((targetsV[k] == NULL) && (idP != NULL) && (idP->type == CorString)) ? idP->value.s : NULL;
-    firstV[k]     = -1;
     createdAtV[k] = 0;
-
-    for (int j = 0; (j < k) && (idV[k] != NULL); j++)
-    {
-      if ((idV[j] != NULL) && (strcmp(idV[j], idV[k]) == 0))
-      {
-        firstV[k] = j;
-        break;
-      }
-    }
   }
 
+  if (firstSlots(idV, firstV, n) == false)
+    return DB_ERR;
+
   //
-  // Under the read lock: an id-index hop and a copy per id (the walk stays for a store with no index)
+  // Under the read lock: an id-index hop and a copy per id
   //
   {
     COR_DB_READ(tenantP);
 
-    CorNode*    entities = corDbEntities(tenantP);
-    CorDbStore* storeP   = corDbStoreOf(tenantP);
-    bool        indexed  = (storeP != NULL) && (storeP->idToPrevEntity != NULL);
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
     for (k = 0; k < n; k++)
     {
       if ((idV[k] == NULL) || (firstV[k] != -1))
         continue;
 
-      CorNode* live = indexed ? corDbIndexLookup(storeP, idV[k]) : liveById(entities, idV[k]);
+      CorNode* live = corDbIndexLookup(corDbLockedStore, idV[k]);
 
-      if (live != NULL)                              // else the slot stays NULL -> DB_NOT_FOUND in the broker
-        targetsV[k] = corDbEntityCopy(corRest.kallocP, live, &createdAtV[k]);
+      if (live == NULL)                              // the slot stays NULL -> DB_NOT_FOUND in the broker
+        continue;
+
+      targetsV[k] = corDbEntityCopy(corRest.kallocP, live, &createdAtV[k]);
+      if (targetsV[k] == NULL)                       // out of memory - it is there
+        return DB_ERR;
     }
   }
 
@@ -173,8 +208,21 @@ typedef struct EntityChange
   const char*  delV[64];                             // the members it removes
   int          nDel;
   int          preIx;                                // its log record, encoded (CorDbPre), -1: none
-  bool         underLock;                            // more than 61 members named: applied as before, under the lock
+  CorNode*     prepP;                                // more than 61 members named: what corDbMergePrepare made of them - else NULL
 } EntityChange;
+
+
+
+// -----------------------------------------------------------------------------
+//
+// notPrepared - no memory for an entity's change: it is not written, and its result says so
+//
+static void notPrepared(EntityChange* chP, int* resultP)
+{
+  COR_E("corDB: out of memory for the changes of entity '%s'", chP->id);
+  chP->id  = NULL;
+  *resultP = DB_ERR;
+}
 
 int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
                                 CorNode** mergedTargetsV, LdMergeReport* reportsV,
@@ -192,7 +240,11 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
   EntityChange* chV = (EntityChange*) calloc((n > 0) ? n : 1, sizeof(EntityChange));
 
   if (chV == NULL)
+  {
+    for (int i = 0; i < n; i++)
+      resultsV[i] = DB_ERR;                          // the broker reads these, not what is returned
     return DB_ERR;
+  }
 
   COR_DB_PRE(pre);
   bool persist = corDbPersistOn();
@@ -213,11 +265,19 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
     const char* names[64];
     int         nn = corDbMergedNames(&reportsV[i], names, 64);
 
+    if (corDbGeoValid(mergedTargetsV[i], names, nn) == false)   // as a merge of one: not stored
+    {
+      resultsV[i] = DB_INVALID_GEOMETRY;
+      continue;
+    }
+
     chV[i].id = idP->value.s;
 
-    if (nn < 0)                                      // that many attributes: applied under the lock, as before
+    if (nn < 0)                                      // that many attributes: as a merge of one entity
     {
-      chV[i].underLock = true;
+      chV[i].prepP = corDbMergePrepare(mergedTargetsV[i], &reportsV[i]);
+      if (chV[i].prepP == NULL)
+        notPrepared(&chV[i], &resultsV[i]);
       continue;
     }
 
@@ -226,12 +286,21 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
       CorNode* mP = corTreeLookup(mergedTargetsV[i], names[k]);
 
       if (mP != NULL)
-        chV[i].setV[chV[i].nSet++] = corDbTreeIn(mP, corDbCreatedAt(mergedTargetsV[i], 0));   // malloc, the store's lifetime - in its form
+      {
+        CorNode* cloneP = corDbTreeIn(mP, corDbCreatedAt(mergedTargetsV[i], 0));   // malloc, the store's lifetime - in its form
+
+        if (cloneP == NULL)
+        {
+          notPrepared(&chV[i], &resultsV[i]);
+          break;
+        }
+        chV[i].setV[chV[i].nSet++] = cloneP;
+      }
       else
         chV[i].delV[chV[i].nDel++] = names[k];
     }
 
-    if (persist)
+    if (persist && (chV[i].id != NULL))
       chV[i].preIx = corDbPersistPreAddAttrs(&pre, mergedTargetsV[i], names, nn);
   }
 
@@ -242,8 +311,8 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
   {
     COR_DB_WRITE(tenantP);
 
-    CorDbStore* storeP = corDbStoreOf(tenantP);
-    CorNode*    entities = corDbEntities(tenantP);
+    if (corDbLockedStore == NULL)
+      return DB_ERR;                                     // no store: no log for it, or no memory
 
     for (i = 0; i < n; i++)
     {
@@ -252,7 +321,7 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
       if (chP->id == NULL)
         continue;
 
-      CorNode* live = ((storeP != NULL) && (storeP->idToPrevEntity != NULL)) ? corDbIndexLookup(storeP, chP->id) : liveById(entities, chP->id);
+      CorNode* live = corDbIndexLookup(corDbLockedStore, chP->id);
 
       if (live == NULL)
       {
@@ -260,9 +329,9 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
         continue;
       }
 
-      if (chP->underLock)
+      if (chP->prepP != NULL)
       {
-        corDbApplyReportToLive(live, mergedTargetsV[i], &reportsV[i]);
+        corDbMergeApply(live, chP->prepP, &reportsV[i]);
         corDbPersistMerged(corDbLockedStore->persistP, live, &reportsV[i]);
         corDbIndexChanged(corDbLockedStore, live, NULL, -1);   // what the type and value indexes hold of it - that many members
         corDbHistoryMerged(corDbLockedStore, live, &reportsV[i], corRest.kallocP);
@@ -276,10 +345,7 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
       for (int k = 0; k < chP->nSet; k++)
       {
         CorNode* newP = chP->setV[k];
-        CorNode* oldP = (newP != NULL) ? corTreeLookup(live, newP->name) : NULL;
-
-        if (newP == NULL)
-          continue;
+        CorNode* oldP = corTreeLookup(live, newP->name);
 
         if (oldP != NULL)
           corTreeChildReplace(live, oldP, newP);
@@ -325,6 +391,7 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
     for (int k = 0; (chV[i].id != NULL) && (resultsV[i] == DB_OK) && (k < chV[i].nDel); k++)
       if (chV[i].delV[k] != NULL)
         corTreeFree((CorNode*) chV[i].delV[k]);
+    corDbMergePrepFree(chV[i].prepP);
   }
 
   free(chV);

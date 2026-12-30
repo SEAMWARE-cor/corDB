@@ -200,7 +200,12 @@ static CorDbDocIndex* build(CorDbStore* storeP, CorNode* collP)
 
     if (id != NULL)
     {
-      corHashItemAdd(ixP->table, id, prevP);
+      if (corHashItemAdd(ixP->table, id, prevP) != 0)   // out of memory: no index, every lookup walks the list
+      {
+        corHashRelease(ixP->table);
+        free(ixP);
+        return NULL;
+      }
       ++ixP->count;
     }
   }
@@ -232,7 +237,7 @@ static CorDbDocIndex* indexOf(CorDbStore* storeP, CorNode* collP, bool create)
 
 // -----------------------------------------------------------------------------
 //
-// entryPrev / entryAdd / entryDel - one id's entry; during a growth it may still be in the old table
+// entryPrev / entryDel - one id's entry; during a growth it may still be in the old table
 //
 static CorNode* entryPrev(CorDbDocIndex* ixP, const char* id)
 {
@@ -250,9 +255,48 @@ static void entryDel(CorDbDocIndex* ixP, const char* id)
     corHashItemRemove(ixP->old, id);
 }
 
-static void entryAdd(CorDbDocIndex* ixP, const char* id, CorNode* prevP)
+//
+// entryOf - an id's entry itself, for the predecessor in it to be changed in place - an entry removed and added again
+// would allocate, and that can fail. NULL: none.
+//
+static CorHashListItem* entryOf(CorDbDocIndex* ixP, const char* id)
 {
-  corHashItemAdd(ixP->table, id, prevP);
+  CorHashTable* tableV[] = { ixP->table, ixP->old };
+  unsigned int  hash     = idHash(id);
+
+  for (int ix = 0; ix < 2; ix++)
+  {
+    if (tableV[ix] == NULL)
+      continue;
+
+    for (CorHashListItem* itemP = tableV[ix]->array[hash & tableV[ix]->mask]; itemP != NULL; itemP = itemP->next)
+    {
+      if ((itemP->hashCode == hash) && (idCompare(id, itemP->data) == 0))
+        return itemP;
+    }
+  }
+
+  return NULL;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// indexDrop - a collection's index freed: the next lookup of a writer builds it again
+//
+static void indexDrop(CorDbStore* storeP, CorDbDocIndex* ixP)
+{
+  CorDbDocIndex** pP = &storeP->docIndexes;
+
+  while (*pP != ixP)
+    pP = &(*pP)->next;
+  *pP = ixP->next;
+
+  corHashRelease(ixP->table);
+  if (ixP->old != NULL)
+    corHashRelease(ixP->old);
+  free(ixP);
 }
 
 
@@ -307,7 +351,11 @@ void corDbDocIndexAppend(CorDbStore* storeP, CorNode* collP, CorNode* docP)
   if (id == NULL)
     return;
 
-  entryAdd(ixP, id, prevP);
+  if (corHashItemAdd(ixP->table, id, prevP) != 0)     // out of memory: an index without it would say it is not there
+  {
+    indexDrop(storeP, ixP);
+    return;
+  }
   ++ixP->count;
 
   migrate(ixP, DOC_INDEX_MOVE);
@@ -320,8 +368,8 @@ void corDbDocIndexAppend(CorDbStore* storeP, CorNode* collP, CorNode* docP)
 //
 // corDbDocIndexUnlink -
 //
-// Both entries out BEFORE the list changes (each compare reads the list as the entry was made), the
-// successor's back in after, naming the unlinked document's predecessor.
+// Its entry out BEFORE the list changes (each compare reads the list as the entry was made), and the
+// successor's made to name the unlinked document's predecessor.
 //
 void corDbDocIndexUnlink(CorDbStore* storeP, CorNode* collP, CorNode* docP)
 {
@@ -358,8 +406,10 @@ void corDbDocIndexUnlink(CorDbStore* storeP, CorNode* collP, CorNode* docP)
       --ixP->count;
     }
 
-    if (sId != NULL)
-      entryDel(ixP, sId);
+    CorHashListItem* succItemP = (sId != NULL) ? entryOf(ixP, sId) : NULL;   // names docP: found while that still holds
+
+    if (succItemP != NULL)
+      succItemP->data = prevP;
   }
 
   if (prevP == collP)
@@ -371,9 +421,6 @@ void corDbDocIndexUnlink(CorDbStore* storeP, CorNode* collP, CorNode* docP)
     collP->value.tail = (prevP == collP) ? NULL : prevP;
 
   docP->next = NULL;
-
-  if ((ixP != NULL) && (sId != NULL))
-    entryAdd(ixP, sId, prevP);
 
   if (ixP != NULL)
     migrate(ixP, DOC_INDEX_MOVE);
