@@ -23,7 +23,7 @@
 
 #include "corDB/corDbGlobals.h"                          // corDbCompress
 #include "corDB/corDbHistory.h"                          // corDbHistoryOn
-#include "corDB/corDbPersist.h"                          // corDbPersistPaused
+#include "corDB/corDbPersist.h"                          // corDbPersistPausedWait
 
 #include "mocks.h"                                       // fdatasyncMock
 #include "testDb.h"                                      // dbRun
@@ -251,18 +251,6 @@ static void someHistory(int n)
   COR_CHECK_INT(db.entityDelete(&tenant0, "urn:e:1"), DB_OK);
 }
 
-static bool pausedUntil(bool wanted, int ms)
-{
-  for (; ms > 0; ms -= 5)
-  {
-    if (corDbPersistPaused(NULL, 0, NULL) == wanted)
-      return true;
-    msSleep(5);
-  }
-
-  return false;
-}
-
 static void withoutHistory(void* argP)
 {
   COR_CHECK_INT(entityPut(&tenant0, "{'id':'urn:old','type':'T','p':{'type':'Property','value':1}}"), DB_OK);
@@ -285,9 +273,9 @@ static void repairedLife(void* argP)
   request();
   syncFails = true;
   COR_CHECK_INT(troe.entityTemporalAttrsAdd(&tenant0, "urn:e:0", json("{'q':{'type':'Property','value':'the last'}}")), TROE_OK);
-  COR_CHECK(pausedUntil(true, testPauseMs()));
+  COR_CHECK(corDbPersistPausedWait(true, testPauseMs()));
   historyTo((void*) dbPath("before"));
-  COR_CHECK(pausedUntil(false, testPauseMs()));
+  COR_CHECK(corDbPersistPausedWait(false, testPauseMs()));
   if ((step != StepNone) && (step != StepLate))
   {
     if (COR_CHECK(failed > ((step == StepTruncate) ? 0 : 1)) == false)   // it was met, and passed the next time
@@ -429,7 +417,7 @@ static void oneBigRecord(void* argP)
     COR_CHECK_INT(corRest.out.lateStatus, 503);
     COR_CHECK(logHas("could not take a record"));
     full = false;
-    COR_CHECK(pausedUntil(false, testPauseMs()));
+    COR_CHECK(corDbPersistPausedWait(false, testPauseMs()));
   }
 
   request();

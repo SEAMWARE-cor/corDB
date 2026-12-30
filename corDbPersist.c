@@ -277,6 +277,49 @@ bool corDbPersistPaused(char* reason, int reasonLen, uint64_t* sinceNsP)
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistPausedWait - wait until the pause is 'wanted' (true: engaged, false: cleared), 'ms' at most; false if it times out
+//
+// For the disk-failure tests. The pause engages on the flusher's failed sync and clears on the
+// snapshotter's repair, both on their own threads; a test thread that polls for that edge wakes on its
+// own timer and so competes for the CPU with the very threads it waits on - three brokers' worth at a
+// time under dbParallel, on a loaded CI runner the engage was seen to take a minute. This hands the CPU
+// over instead: it kicks a flush round (its failed sync is the engage) and then blocks on 'syncedCond',
+// which every flush round and every repair broadcasts, so it wakes only once such a thread has run.
+//
+bool corDbPersistPausedWait(bool wanted, int ms)
+{
+  struct timespec until;
+
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_sec  += ms / 1000;
+  until.tv_nsec += (long) (ms % 1000) * 1000000L;
+  if (until.tv_nsec >= 1000000000L)
+  {
+    until.tv_sec  += 1;
+    until.tv_nsec -= 1000000000L;
+  }
+
+  pthread_mutex_lock(&flushMutex);
+
+  kicked = true;                                        // a flush round now - its failed sync is the engage
+  pthread_cond_signal(&kickCond);
+
+  while (__atomic_load_n(&paused, __ATOMIC_ACQUIRE) != wanted)
+  {
+    if (pthread_cond_timedwait(&syncedCond, &flushMutex, &until) == ETIMEDOUT)
+      break;
+  }
+
+  bool ok = (__atomic_load_n(&paused, __ATOMIC_ACQUIRE) == wanted);
+  pthread_mutex_unlock(&flushMutex);
+
+  return ok;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // walkBegin / walkNext / walkEnd - a walk of persistList without flushMutex (see 'reapList' above)
 //
 // walkBegin and walkEnd are called holding flushMutex. walkEnd hands back the nodes that can be freed

@@ -275,6 +275,16 @@ extern bool corDbPersistPaused(char* reason, int reasonLen, uint64_t* sinceNsP);
 
 // -----------------------------------------------------------------------------
 //
+// corDbPersistPausedWait - wait until the pause is 'wanted' (true: engaged, false: cleared), 'ms' at
+// most; false if it times out. For the disk-failure tests: it kicks a flush round and blocks on the
+// sync condition, rather than polling and competing with the flusher and the snapshotter for the CPU.
+//
+extern bool corDbPersistPausedWait(bool wanted, int ms);
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbPersistClose - the flusher stopped, every buffer written and synced, a snapshot per tenant
 //
 // After the last request, with the stores still there: what is acknowledged is on the disk when
