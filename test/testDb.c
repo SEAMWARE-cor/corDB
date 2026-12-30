@@ -277,7 +277,7 @@ static void endWithParent(void)
 //           valgrind far more, and on a loaded CI runner the forked children share few cores on top of that.
 //           Keyed off COR_DB_TEST_STEP (testStep): 1 plain, 5 asan/ubsan, 29 tsan, 67 valgrind.
 //
-static int testMul(void)
+int testMul(void)
 {
   int s = testStep();
 

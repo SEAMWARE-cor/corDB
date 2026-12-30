@@ -645,7 +645,7 @@ static void repairedTooEarly(void* arg)
   COR_CHECK(__atomic_load_n(&pausedLines, __ATOMIC_ACQUIRE) > 0);
   free(pad);
 
-  for (int ms = 0; (ms < 9000) && db.paused(NULL, 0, NULL); ms += 10)
+  for (int ms = 0; (ms < 9000 * testMul()) && db.paused(NULL, 0, NULL); ms += 10)
     msSleep(10);
   COR_CHECK(db.paused(NULL, 0, NULL) == false);
 
@@ -749,7 +749,7 @@ static void duringRepairLife(void* unused)
 
   uint64_t snapN = logNumber(pP);
 
-  for (int ms = 0; (ms < 5000) && db.paused(NULL, 0, NULL); ms += 10)
+  for (int ms = 0; (ms < 5000 * testMul()) && db.paused(NULL, 0, NULL); ms += 10)
     msSleep(10);
   COR_CHECK(db.paused(NULL, 0, NULL) == false);
   COR_CHECK(logNumber(pP) > snapN);                          // resumed after a snapshot taken after the last failure
@@ -1116,7 +1116,7 @@ static void* noDlopen(const char* file, int mode)  { (void) file; (void) mode; r
 static void untilCompressed(void* arg)
 {
   countIs(arg);
-  for (int ms = 0; (ms < 5000) && !logHas("compressed: ") && !logHas("it stays as it is") && !((zStep == ZQueue) && (zFailed > 0)); ms += 10)
+  for (int ms = 0; (ms < 5000 * testMul()) && !logHas("compressed: ") && !logHas("it stays as it is") && !((zStep == ZQueue) && (zFailed > 0)); ms += 10)
     msSleep(10);
 }
 
