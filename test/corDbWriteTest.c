@@ -555,6 +555,18 @@ COR_TEST(validGeometries)
     }
   }
 
+  // Only the attributes asked about: a geometry that is not one, in another, is not looked at
+  request();
+  CorNode*    twoP     = entity("{'at':{'type':'GeoProperty','value':{'type':'Point','coordinates':[1,2]}},'bad':{'type':'GeoProperty','value':{'type':'Polygon'}}}");
+  const char* goodV[]  = { "at", "a", "type" };
+  const char* badV[]   = { "at", "bad" };
+  const char* closeV[] = { "ba", "badly" };
+  COR_CHECK_INT(corDbGeoValid(twoP, goodV, 3), true);
+  COR_CHECK_INT(corDbGeoValid(twoP, badV, 2), false);
+  COR_CHECK_INT(corDbGeoValid(twoP, closeV, 2), true);
+  COR_CHECK_INT(corDbGeoValid(twoP, NULL, 0), true);
+  COR_CHECK_INT(corDbGeoValid(twoP, NULL, -1), false);
+
   // No number of JSON - of a request that is not JSON, perhaps
   request();
   CorNode* entityP = entity("{'at':{'type':'GeoProperty','value':{'type':'Point','coordinates':[1.5,2.5]}}}");
