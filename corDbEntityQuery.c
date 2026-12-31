@@ -197,9 +197,13 @@ static int entityQueryOver(CorDbStore* storeP, Tenant* tenantP, CorNode* entitie
 #endif
     for (CorNode* eP = entities->value.head; eP != NULL; eP = eP->next) total++;
   }
-  else if (needed <= 1000)
+  else if (needed <= 10000)
     total = needed;
-  else                                                 // a far page: no more of them than there are entities
+#if COR_FEATURE_TYPE_INDEX
+  else if (ixType != NULL)                             // a far page: no more of them than the type's list has
+    total = (needed < ixCount) ? needed : ixCount;
+#endif
+  else                                                 // ... or, without a type, than there are entities
   {
     for (CorNode* eP = entities->value.head; (eP != NULL) && (total < needed); eP = eP->next)
       ++total;

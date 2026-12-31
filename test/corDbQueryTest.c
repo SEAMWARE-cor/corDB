@@ -708,7 +708,7 @@ static void* callocSeen(size_t n, size_t size)
 
 static void farPage(void* arg)
 {
-  static const int offsetV[] = { 0, 2, 3, 1000, 100000000, 2000000000, 2147483647 };
+  static const int offsetV[] = { 0, 2, 3, 1000, 10000, 100000000, 2000000000, 2147483647 };
 
   (void) arg;
   for (int ix = 0; ix < 3; ix++)
@@ -716,21 +716,26 @@ static void farPage(void* arg)
 
   mallocMock = mallocSeen;
   callocMock = callocSeen;
-  for (int ix = 0; ix < (int) (sizeof(offsetV) / sizeof(offsetV[0])); ix++)
+  for (int typed = 0; typed < 3; typed++)              // 0: any type, 1: the type they have, 2: a type that none has
   {
-    for (int limit = 1; limit < 3; limit++)
+    for (int ix = 0; ix < (int) (sizeof(offsetV) / sizeof(offsetV[0])); ix++)
     {
-      DbQueryFilter filter = { 0 };
-      CorNode*      arrayP = NULL;
-      int           left   = (offsetV[ix] < 3) ? 3 - offsetV[ix] : 0;
+      for (int limit = 1; limit < 3; limit++)
+      {
+        DbQueryFilter filter = { 0 };
+        CorNode*      arrayP = NULL;
+        int           left   = ((typed < 2) && (offsetV[ix] < 3)) ? 3 - offsetV[ix] : 0;
 
-      request();
-      largest       = 0;
-      filter.offset = offsetV[ix];
-      filter.limit  = (limit == 1) ? 1 : 2147483647;
-      COR_CHECK_INT(db.entityQuery(&tenant0, &filter, &arrayP), DB_OK);
-      COR_CHECK_INT(corTreeChildCount(arrayP), (left < filter.limit) ? left : filter.limit);
-      COR_CHECK(largest < 1024 * 1024);
+        request();
+        largest       = 0;
+        filter.offset = offsetV[ix];
+        filter.limit  = (limit == 1) ? 1 : 2147483647;
+        if (typed > 0)
+          filter.typeV = strings(1, (typed == 1) ? "T" : "None");
+        COR_CHECK_INT(db.entityQuery(&tenant0, &filter, &arrayP), DB_OK);
+        COR_CHECK_INT(corTreeChildCount(arrayP), (left < filter.limit) ? left : filter.limit);
+        COR_CHECK(largest < 1024 * 1024);
+      }
     }
   }
   mallocMock = __real_malloc;
