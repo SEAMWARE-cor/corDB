@@ -1077,8 +1077,8 @@ static void compressFile(const char* path, const char* dir)
   }
   else
   {
-    COR_E("corDB: compressing '%s' failed - it stays as it is", path);
     unlink(tmp);
+    COR_E("corDB: compressing '%s' failed - it stays as it is", path);
   }
 }
 
