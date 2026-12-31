@@ -1,7 +1,7 @@
 #
-# CI - corDB built and its unit tests run: x86-64 and ARM, debug and release, under the sanitizers and valgrind, with the
-# coverage in the run's summary. What it links, and the broker it is a plugin of, are main's. Not on macOS: the store
-# is written for Linux (posix_fallocate).
+# CI - corDB built and its unit tests run: x86-64 and ARM, debug and release, under the sanitizers and valgrind, side by side.
+# Once a week, and when started by hand, also the coverage, in the run's summary. What it links, and the broker it is a plugin
+# of, are main's. Not on macOS: the store is written for Linux (posix_fallocate).
 #
 name: CI
 
@@ -9,6 +9,8 @@ on:
   pull_request:
   push:
     branches: [ main ]
+  schedule:
+    - cron: '42 4 * * 0'              # once a week, with the coverage
   workflow_dispatch:
 
 permissions:
@@ -25,6 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-24.04, ubuntu-24.04-arm ]
+        check: [ debug and release, sanitizers, valgrind ]     # side by side: one after another they take 20 minutes
+    name: ${{ matrix.check }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -45,24 +49,31 @@ jobs:
         run: git clone -q --depth 1 https://github.com/SEAMWARE/coraine ../coraine
 
       - name: Build - debug, release
+        if: matrix.check == 'debug and release'
         run: make -j4 all && make -j4 BUILD=release all
 
       - name: Unit tests - debug
+        if: matrix.check == 'debug and release'
         run: make -j4 test
 
       - name: Unit tests - release
+        if: matrix.check == 'debug and release'
         run: make -j4 BUILD=release test
 
       - name: Unit tests - address and undefined-behaviour sanitizers
+        if: matrix.check == 'sanitizers'
         run: make -j4 test-san
 
       - name: Unit tests - thread sanitizer
+        if: matrix.check == 'sanitizers'
         run: make -j4 test-tsan
 
       - name: Unit tests - valgrind
+        if: matrix.check == 'valgrind'
         run: make -j4 test-valgrind
 
       - name: Coverage
+        if: matrix.check == 'debug and release' && matrix.os == 'ubuntu-24.04' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: |
           make -s -j4 coverage > coverage.txt
           { echo '```'; grep '%' coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
