@@ -52,9 +52,33 @@ static bool isPoint(CorNode* geojsonP)
 
 // -----------------------------------------------------------------------------
 //
+// named - is 'name' in nameV? (nameN: -1: every name is)
+//
+static bool named(const char* name, const char** nameV, int nameN)
+{
+  if (nameN < 0)
+    return true;
+
+  if (name == NULL)
+    return false;
+
+  for (int ix = 0; ix < nameN; ix++)
+  {
+    if ((nameV[ix][0] == name[0]) && (strcmp(nameV[ix], name) == 0))
+      return true;
+  }
+
+  return false;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // corDbGeoValid - see corDbGeoMatch.h
 //
-// Every write comes here, and GEOS costs as much as the rest of one: it is asked only if there is a geometry that is not a Point.
+// Every write comes here, and GEOS costs as much as the rest of one: it is asked only if there is a geometry that is not a Point,
+// in an attribute that is asked about. An update of one attribute has nothing to look at in the entity's other ones.
 //
 bool corDbGeoValid(CorNode* entityP, const char** nameV, int nameN)
 {
@@ -76,7 +100,7 @@ bool corDbGeoValid(CorNode* entityP, const char** nameV, int nameN)
         if ((memberP->type != CorObject) || (memberP->name == NULL) || (strcmp(memberP->name, "value") != 0))
           continue;
 
-        if ((ldAttrTypeDetect(instP) == LdAttrGeoProperty) && (isPoint(memberP) == false))
+        if ((named(attrP->name, nameV, nameN) == true) && (ldAttrTypeDetect(instP) == LdAttrGeoProperty) && (isPoint(memberP) == false))
           return geoEntityValidateAttrs(entityP, nameV, nameN);
       }
     }
