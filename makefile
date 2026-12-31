@@ -321,8 +321,15 @@ test-tsan:
 	$(MAKE) BUILD=tsan EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O1 -U_FORTIFY_SOURCE -fsanitize=thread" TEST_LDFLAGS="-fsanitize=thread" obj/tsan/corDBTest
 	TSAN_OPTIONS="suppressions=test/tsan.supp atexit_sleep_ms=0" COR_DB_TEST_STEP=29 obj/tsan/corDBTest $(T)
 
+#
+# valgrind looks for debug information in every file that is mapped, the store's logs too, and some versions (Ubuntu 24.04's) say
+# of each that it has none: two lines, thousands of them in a run. Only those two are left out - the exit status is valgrind's
+#
+VG_NOISE = -e '/^==[0-9]*== warning: connection to image .*\.cor failed$$/d' -e '/^==[0-9]*== *cannot read program headers *$$/d'
+
+test-valgrind: SHELL = /bin/bash
 test-valgrind: $(TEST)
-	COR_TREE_HEAP=malloc COR_DB_TEST_STEP=67 valgrind -q --vgdb=no --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)
+	set -o pipefail; COR_TREE_HEAP=malloc COR_DB_TEST_STEP=67 valgrind -q --vgdb=no --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T) 2>&1 | sed -u $(VG_NOISE)
 
 coverage:
 	$(MAKE) BUILD=cov EXTRA_CFLAGS="$(EXTRA_CFLAGS) -O0 --coverage -fprofile-update=atomic -DCOR_TEST_COVERAGE" TEST_LDFLAGS=--coverage obj/cov/corDBTest
