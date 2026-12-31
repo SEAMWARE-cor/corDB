@@ -497,18 +497,19 @@ COR_TEST(manySegments)
 //
 // The entity is in memory, not in the log: a change of it that is logged and acknowledged is a change of nothing after a crash.
 //
-static int       fallocFails = 0;                        // calls
+static __thread int fallocFails = 0;                     // calls, of the thread that sets it: the flusher allocates ahead, and
+                                                         // on a slow disk it would take the failure meant for a write
 static int       fallocWaits = 0;                        // ms before the first of them
 static bool      failing     = false;                    // in it
 
 static int fallocNoRoom(int fd, off_t from, off_t len)
 {
-  if (__atomic_load_n(&fallocFails, __ATOMIC_ACQUIRE) == 0)
+  if (fallocFails == 0)
     return __real_posix_fallocate(fd, from, len);
 
   __atomic_store_n(&failing, true, __ATOMIC_RELEASE);
   msSleep(fallocWaits);
-  __atomic_sub_fetch(&fallocFails, 1, __ATOMIC_ACQ_REL);
+  --fallocFails;
   return ENOSPC;
 }
 
@@ -723,8 +724,10 @@ static void duringRepairLife(void* unused)
   padded(1, 40 * 1024 * 1024, DB_OK);
   COR_CHECK_INT(corRest.out.lateStatus, 503);
 
-  while (__atomic_load_n(&stage, __ATOMIC_ACQUIRE) == 1)
+  for (int ms = 0; (ms < 20000 * testMul()) && (__atomic_load_n(&stage, __ATOMIC_ACQUIRE) == 1); ms++)
     msSleep(1);
+  if (COR_CHECK_INT(__atomic_load_n(&stage, __ATOMIC_ACQUIRE), 2) == false)
+    return;
 
   //
   // The repair's snapshot is there. Held here, the repair goes on to its end but for the mutex it needs - and another write
