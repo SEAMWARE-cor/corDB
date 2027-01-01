@@ -16,6 +16,7 @@
 #include <stdlib.h>                                       // calloc, free
 #include <string.h>                                       // strcmp
 
+#include "corBase/corMemory.h"                            // corCalloc
 #include "corTree/CorNode.h"                              // CorNode
 #include "corTree/corTreeClone.h"                         // corTreeClone
 #include "corTree/corTreeFree.h"                          // corTreeFree
@@ -50,8 +51,8 @@ int corDbEntityBulkDelete(Tenant* tenantP, const char** idV, int N,
   // and every other writer of the tenant waited them out (2026-09-30, corDB, 40 000 entities: 709
   // batches of 20 a second, p99 678 ms).
   //
-  CorNode**     goneV = (CorNode**) calloc((N > 0) ? N : 1, sizeof(CorNode*));
-  CorDbHistDel* histV = corDbHistoryOn ? (CorDbHistDel*) calloc((N > 0) ? N : 1, sizeof(CorDbHistDel)) : NULL;
+  CorNode**     goneV = (CorNode**) corCalloc((N > 0) ? N : 1, sizeof(CorNode*));
+  CorDbHistDel* histV = corDbHistoryOn ? (CorDbHistDel*) corCalloc((N > 0) ? N : 1, sizeof(CorDbHistDel)) : NULL;
   bool          anyOk = false;
 
   if ((goneV == NULL) || ((histV == NULL) && (corDbHistoryOn == true)))

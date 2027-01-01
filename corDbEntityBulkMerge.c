@@ -21,6 +21,7 @@
 #include <stdint.h>                                       // int64_t
 #include <string.h>                                       // strcmp, memset
 
+#include "corBase/corMemory.h"                        // corCalloc
 #include "corDB/corDbGeoMatch.h"                      // corDbGeoValid
 #include "corDB/corDbSysTimes.h"                      // corDbTreeIn, corDbEntityCopy, corDbEntityCopyFinish, corDbFullView
 #include "corDB/corDbIndex.h"                         // corDbIndexLookup, corDbIndexChanged
@@ -237,7 +238,7 @@ int corDbEntityBulkChangesApply(Tenant* tenantP, CorNode* fragmentsArr,
   int n = 0;
   for (CorNode* c = fragmentsArr->value.head; c != NULL; c = c->next) n++;
 
-  EntityChange* chV = (EntityChange*) calloc((n > 0) ? n : 1, sizeof(EntityChange));
+  EntityChange* chV = (EntityChange*) corCalloc((n > 0) ? n : 1, sizeof(EntityChange));
 
   if (chV == NULL)
   {

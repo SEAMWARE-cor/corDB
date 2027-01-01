@@ -14,6 +14,7 @@
 #include <pthread.h>                                   // pthread_mutex_*
 
 #include "corLog/corLog.h"                             // COR_E
+#include "corBase/corMemory.h"                          // corMalloc, corCalloc, corRealloc
 #include "corBase/corTimeIso.h"                         // corTimeIso
 #include "corAlloc/CorAlloc.h"                         // CorAlloc
 #include "corTree/CorNode.h"                           // CorNode
@@ -198,7 +199,7 @@ static CorDbHistItem* itemNew(const char* id, const char* type, const char* attr
     total  += lenV[i];
   }
 
-  CorDbHistItem* itemP = (CorDbHistItem*) malloc(sizeof(CorDbHistItem) + total + ((body != NULL) ? bodyLen : 0));
+  CorDbHistItem* itemP = (CorDbHistItem*) corMalloc(sizeof(CorDbHistItem) + total + ((body != NULL) ? bodyLen : 0));
 
   if (itemP == NULL)
     return NULL;
@@ -839,7 +840,7 @@ void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entit
       if (preP->recs == preP->size)
       {
         int              size = (preP->size == 0) ? 8 : preP->size * 2;
-        CorDbHistRecord* v    = (CorDbHistRecord*) realloc(preP->recV, size * sizeof(CorDbHistRecord));
+        CorDbHistRecord* v    = (CorDbHistRecord*) corRealloc(preP->recV, size * sizeof(CorDbHistRecord));
 
         if (v == NULL)
         {
@@ -867,7 +868,7 @@ void corDbHistoryPrepare(CorDbHistPre* preP, CorNode* entityP, const char* entit
 //
 void corDbHistoryPrepareV(CorDbHistPreV* preVP, CorNode** entityV, int n, const char* entityOp, CorAlloc* kaP)
 {
-  preVP->v = (CorDbHistPre*) calloc((n > 0) ? n : 1, sizeof(CorDbHistPre));
+  preVP->v = (CorDbHistPre*) corCalloc((n > 0) ? n : 1, sizeof(CorDbHistPre));
   preVP->n = (preVP->v != NULL) ? n : 0;
 
   for (int i = 0; i < preVP->n; i++)

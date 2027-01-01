@@ -18,6 +18,7 @@
 #include <string.h>                                  // strcmp, strdup, strlen
 #include <pthread.h>                                 // pthread_mutex_t
 
+#include "corBase/corMemory.h"                       // corStrdup
 #include "corBase/corCrc32c.h"                       // corCrc32c
 #include "corAlloc/CorAlloc.h"                       // CorAlloc
 #include "corAlloc/corAlloc.h"                       // corAlloc
@@ -123,7 +124,7 @@ static void declFree(IndexDecl* dP)
 //
 static int declAdd(const char* attr, const char* type, const char* tenant, bool api, char* errorText, int errorTextLen)
 {
-  IndexDecl d = { "", strdup(attr), (type != NULL)? strdup(type) : NULL, (tenant != NULL)? strdup(tenant) : NULL, api };
+  IndexDecl d = { "", corStrdup(attr), (type != NULL)? corStrdup(type) : NULL, (tenant != NULL)? corStrdup(tenant) : NULL, api };
 
   if ((d.attr == NULL) || ((type != NULL) && (d.type == NULL)) || ((tenant != NULL) && (d.tenant == NULL)))
   {
@@ -503,8 +504,8 @@ int corDbIndexesCovering(Tenant* tenantP, CorDbIndexDecl* outV, int outMax)
       continue;
 
     memcpy(outV[n].id, declV[ix].id, sizeof(outV[n].id));
-    outV[n].attr = strdup(declV[ix].attr);
-    outV[n].type = (declV[ix].type != NULL)? strdup(declV[ix].type) : NULL;
+    outV[n].attr = corStrdup(declV[ix].attr);
+    outV[n].type = (declV[ix].type != NULL)? corStrdup(declV[ix].type) : NULL;
 
     if ((outV[n].attr == NULL) || ((declV[ix].type != NULL) && (outV[n].type == NULL)))
     {

@@ -21,6 +21,7 @@
 #include <stdlib.h>                                    // realloc
 #include <string.h>                                    // memcpy
 
+#include "corBase/corMemory.h"                         // corRealloc
 #include "corBase/corCrc32c.h"                         // corCrc32c
 #include "corTree/corTreeBin.h"                        // corTreeBinEncode, corTreeBinDecode
 #include "corNgsild/ldBinCodec.h"                      // ldBinCodec
@@ -57,7 +58,7 @@ static bool room(CorBinBuffer* outP, long long n)
   if (size > 0x7FFFFFFF)
     size = 0x7FFFFFFF;
 
-  char* buf = realloc(outP->buf, (size_t) size);
+  char* buf = corRealloc(outP->buf, (size_t) size);
   if (buf == NULL)
     return false;
 

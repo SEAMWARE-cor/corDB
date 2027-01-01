@@ -45,6 +45,7 @@
 #include "corAlloc/CorAlloc.h"                      // CorAlloc
 #include "corAlloc/corAllocBufferInit.h"               // corAllocBufferInit
 #include "corAlloc/corAllocBufferReset.h"              // corAllocBufferReset
+#include "corBase/corMemory.h"                         // corMalloc, corCalloc, corRealloc
 #include "corBase/corCrc32c.h"                         // corCrc32c
 #include "corBase/corCoLoop.h"                         // corCoBlocking
 #include "corTree/CorNode.h"                           // CorNode
@@ -576,7 +577,7 @@ static bool zstdIs(const char* buf, long long len)
 static bool zstdWrite(int fd, const char* buf, size_t len, const char* path)
 {
   size_t cap = zstd.bound(len);
-  char*  out = (char*) malloc(cap);
+  char*  out = (char*) corMalloc(cap);
 
   if (out == NULL)
   {
@@ -622,7 +623,7 @@ static char* zstdUnpack(const char* buf, long long len, long long* lenP, const c
     off   += (long long) fsize;
   }
 
-  char* out = (char*) malloc((total > 0) ? (size_t) total : 1);
+  char* out = (char*) corMalloc((total > 0) ? (size_t) total : 1);
 
   if (out == NULL)
   {
@@ -969,7 +970,7 @@ static void compressQueue(const char* path, const char* dir)
   if (compressN == compressSize)
   {
     int           size = (compressSize == 0) ? 16 : compressSize * 2;
-    CompressItem* v    = (CompressItem*) realloc(compressV, size * sizeof(CompressItem));
+    CompressItem* v    = (CompressItem*) corRealloc(compressV, size * sizeof(CompressItem));
 
     if (v == NULL)
     {
@@ -1029,7 +1030,7 @@ static void compressFile(const char* path, const char* dir)
   }
 
   char  tmp[700];
-  char* buf = (char*) malloc(ZSTD_FRAME);
+  char* buf = (char*) corMalloc(ZSTD_FRAME);
 
   snprintf(tmp, sizeof(tmp), "%s.ztmp", path);
 
@@ -1355,7 +1356,7 @@ static CorBinBuffer* chunkCurrent(Chunks* cP)
   if (cP->n == cP->size)
   {
     int           size = (cP->size == 0) ? 8 : cP->size * 2;
-    CorBinBuffer* v    = (CorBinBuffer*) realloc(cP->v, size * sizeof(CorBinBuffer));
+    CorBinBuffer* v    = (CorBinBuffer*) corRealloc(cP->v, size * sizeof(CorBinBuffer));
 
     if (v == NULL)
       return NULL;
@@ -2107,7 +2108,7 @@ static bool histRewrite(CorDbPersist* pP)
   }
 
   enum { ARENA_INIT = 64 * 1024 };
-  char*    arenaBuf = (char*) malloc(ARENA_INIT);
+  char*    arenaBuf = (char*) corMalloc(ARENA_INIT);
   CorAlloc arena;
   HistOut  out;
 
@@ -3020,7 +3021,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   }
 
   long long len = (long long) st.st_size;
-  char*     buf = (char*) malloc(len);
+  char*     buf = (char*) corMalloc(len);
   long long got = 0;
 
   while ((buf != NULL) && (got < len))
@@ -3063,7 +3064,7 @@ static LoadResult loadFile(CorDbPersist* pP, CorDbStore* storeP, const char* pat
   }
 
   enum { ARENA_INIT = 64 * 1024 };
-  char*          arenaBuf = (char*) malloc(ARENA_INIT);
+  char*          arenaBuf = (char*) corMalloc(ARENA_INIT);
   CorAlloc       arena;
   long long      off      = 0;
   int            failed   = 0;
@@ -3289,7 +3290,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       {
         histSize = (histSize == 0) ? 16 : histSize * 2;
 
-        unsigned int* v = (unsigned int*) realloc(histV, histSize * sizeof(unsigned int));
+        unsigned int* v = (unsigned int*) corRealloc(histV, histSize * sizeof(unsigned int));
         if (v == NULL)
         {
           COR_E("corDB: '%s': out of memory", pP->dir);
@@ -3309,7 +3310,7 @@ static bool recover(CorDbPersist* pP, CorDbStore* storeP)
       {
         logSize = (logSize == 0) ? 16 : logSize * 2;
 
-        unsigned int* v = (unsigned int*) realloc(logV, logSize * sizeof(unsigned int));
+        unsigned int* v = (unsigned int*) corRealloc(logV, logSize * sizeof(unsigned int));
         if (v == NULL)
         {
           COR_E("corDB: '%s': out of memory", pP->dir);
@@ -3479,7 +3480,7 @@ CorDbPersist* corDbPersistOpen(Tenant* tenantP, CorDbStore* storeP)
   if (flusherUp == false)
     return NULL;
 
-  CorDbPersist* pP = (CorDbPersist*) calloc(1, sizeof(CorDbPersist));
+  CorDbPersist* pP = (CorDbPersist*) corCalloc(1, sizeof(CorDbPersist));
 
   if (pP == NULL)
     return NULL;
@@ -3885,9 +3886,9 @@ int corDbPersistPreAdd(CorDbPre* preP, CorNode* bodyP)
   if (preP->n == preP->size)
   {
     int size = (preP->size == 0) ? 4 : preP->size * 2;
-    int*      offV = (int*)      realloc(preP->offV, size * sizeof(int));
-    int*      lenV = (offV != NULL) ? (int*) realloc(preP->lenV, size * sizeof(int)) : NULL;
-    uint32_t* crcV = (lenV != NULL) ? (uint32_t*) realloc(preP->crcV, size * sizeof(uint32_t)) : NULL;
+    int*      offV = (int*)      corRealloc(preP->offV, size * sizeof(int));
+    int*      lenV = (offV != NULL) ? (int*) corRealloc(preP->lenV, size * sizeof(int)) : NULL;
+    uint32_t* crcV = (lenV != NULL) ? (uint32_t*) corRealloc(preP->crcV, size * sizeof(uint32_t)) : NULL;
 
     if (offV != NULL) preP->offV = offV;
     if (lenV != NULL) preP->lenV = lenV;
