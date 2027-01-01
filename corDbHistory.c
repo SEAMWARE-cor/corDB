@@ -315,12 +315,28 @@ bool corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
 //
 // attrOf - the entity's history of one attribute, created on its first instance
 //
+// The first ones by their names; an entity with many: the name interned, as every CorDbHistAttr's is, and the pointers
+// compared - an entity created with thousands of attributes walks the list once for each of them.
+//
 static CorDbHistAttr* attrOf(CorDbHistory* hP, CorDbHistEntity* eP, const char* attrName)
 {
-  for (CorDbHistAttr* aP = eP->attrs; aP != NULL; aP = aP->next)
+  CorDbHistAttr* walkP = eP->attrs;
+
+  for (int ix = 0; (walkP != NULL) && (ix < 16); ix++, walkP = walkP->next)
   {
-    if (strcmp(aP->name, attrName) == 0)
-      return aP;
+    if (strcmp(walkP->name, attrName) == 0)
+      return walkP;
+  }
+
+  const char* name = intern(hP, attrName);
+
+  if (name == NULL)
+    return NULL;
+
+  for (; walkP != NULL; walkP = walkP->next)
+  {
+    if (walkP->name == name)
+      return walkP;
   }
 
   CorDbHistAttr* aP = (CorDbHistAttr*) calloc(1, sizeof(CorDbHistAttr));
@@ -328,12 +344,7 @@ static CorDbHistAttr* attrOf(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
   if (aP == NULL)
     return NULL;
 
-  aP->name = intern(hP, attrName);
-  if (aP->name == NULL)
-  {
-    free(aP);
-    return NULL;
-  }
+  aP->name = name;
 
   aP->instanceV = aP->inlineV;
   aP->size      = sizeof(aP->inlineV) / sizeof(aP->inlineV[0]);
