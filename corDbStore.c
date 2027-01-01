@@ -12,6 +12,7 @@
 #include <stdlib.h>                                  // malloc, free
 #include <time.h>                                    // clock_gettime
 
+#include "corBase/corMemory.h"                       // corMalloc, corCalloc
 #include "corTree/CorNode.h"                         // CorNode
 #include "corTree/corTreeBuilder.h"                  // corTreeObject, corTreeArray, corTreeChildAdd
 #include "corTree/corTreeFree.h"                     // corTreeFree
@@ -79,7 +80,7 @@ CorDbStore* corDbStoreOf(Tenant* tenantP)
   // allocator): it outlives every request, so it cannot come from a per-request
   // kalloc buffer.
   //
-  CorDbStore* storeP = (CorDbStore*) malloc(sizeof(CorDbStore));
+  CorDbStore* storeP = (CorDbStore*) corMalloc(sizeof(CorDbStore));
 
   if (storeP == NULL)
   {
@@ -93,7 +94,7 @@ CorDbStore* corDbStoreOf(Tenant* tenantP)
   CorNode* registrations = corTreeArray(NULL, "registrations");
   CorNode* docs          = corTreeObject(NULL, "docs");    // the document store: one array per collection
 
-  storeP->historyP = corDbHistoryOn ? (struct CorDbHistory*) calloc(1, sizeof(CorDbHistory)) : NULL;
+  storeP->historyP = corDbHistoryOn ? (struct CorDbHistory*) corCalloc(1, sizeof(CorDbHistory)) : NULL;
 
   if ((store == NULL) || (entities == NULL) || (subscriptions == NULL) || (registrations == NULL) || (docs == NULL) ||
       (corDbHistoryOn && (storeP->historyP == NULL)))

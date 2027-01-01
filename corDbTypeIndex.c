@@ -12,6 +12,7 @@
 #include <stdlib.h>                                  // malloc, calloc, free
 #include <string.h>                                  // strcmp, strdup
 
+#include "corBase/corMemory.h"                       // corMalloc, corCalloc, corStrdup
 #include "corHash/corHash.h"                         // corHashTableCreate, corHashItemAdd, ...
 #include "corTree/CorNode.h"                         // CorNode
 #include "corTree/corTreeLookup.h"                   // corTreeLookup
@@ -114,7 +115,7 @@ static CorDbTypeRef* refAlloc(CorDbTypeIndex* ixP)
   {
     if ((ixP->blocks == NULL) || (ixP->blockUsed == REF_BLOCK))
     {
-      RefBlock* blockP = (RefBlock*) malloc(sizeof(RefBlock));
+      RefBlock* blockP = (RefBlock*) corMalloc(sizeof(RefBlock));
 
       if (blockP == NULL)
         return NULL;
@@ -216,7 +217,7 @@ static void mapGrow(CorDbTypeIndex* ixP)
     return;
 
   unsigned int    buckets = (ixP->mapMask + 1) * MAP_GROWTH;
-  CorDbTypeRef**  newP    = (CorDbTypeRef**) calloc(buckets, sizeof(CorDbTypeRef*));
+  CorDbTypeRef**  newP    = (CorDbTypeRef**) corCalloc(buckets, sizeof(CorDbTypeRef*));
 
   if (newP == NULL)
     return;                                          // longer chains; slower, not wrong
@@ -304,12 +305,12 @@ static CorDbTypeList* listGet(CorDbTypeIndex* ixP, const char* type, bool create
   if ((listP != NULL) || (create == false))
     return listP;
 
-  listP = (CorDbTypeList*) calloc(1, sizeof(CorDbTypeList));
+  listP = (CorDbTypeList*) corCalloc(1, sizeof(CorDbTypeList));
 
   if (listP == NULL)
     return NULL;
 
-  listP->type = strdup(type);
+  listP->type = corStrdup(type);
 
   if ((listP->type == NULL) || (corHashItemAdd(ixP->lists, listP->type, listP) != 0))
   {
@@ -588,7 +589,7 @@ static void indexFree(CorDbTypeIndex* ixP)
 //
 static CorDbTypeIndex* indexBuild(CorDbStore* storeP)
 {
-  CorDbTypeIndex* ixP = (CorDbTypeIndex*) calloc(1, sizeof(CorDbTypeIndex));
+  CorDbTypeIndex* ixP = (CorDbTypeIndex*) corCalloc(1, sizeof(CorDbTypeIndex));
 
   if (ixP == NULL)
     return NULL;
@@ -603,7 +604,7 @@ static CorDbTypeIndex* indexBuild(CorDbStore* storeP)
     buckets *= MAP_GROWTH;
 
   ixP->lists   = corHashTableCreate(NULL, typeHash, typeCompare, 1024);
-  ixP->map     = (CorDbTypeRef**) calloc(buckets, sizeof(CorDbTypeRef*));
+  ixP->map     = (CorDbTypeRef**) corCalloc(buckets, sizeof(CorDbTypeRef*));
   ixP->mapMask = buckets - 1;
 
   if ((ixP->lists == NULL) || (ixP->map == NULL))

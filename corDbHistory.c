@@ -12,6 +12,7 @@
 #include <stdlib.h>                                    // malloc, realloc, free
 #include <string.h>                                    // strcmp, strdup, memcpy
 
+#include "corBase/corMemory.h"                         // corMalloc, corCalloc, corRealloc, corStrdup
 #include "corLog/corLog.h"                             // COR_E
 #include "corAlloc/CorAlloc.h"                         // CorAlloc
 #include "corAlloc/corAlloc.h"                         // corAlloc
@@ -90,7 +91,7 @@ static const char* intern(CorDbHistory* hP, const char* name)
   if (hP->namesN == hP->namesSize)
   {
     int    size = (hP->namesSize == 0) ? 64 : hP->namesSize * 2;
-    char** v    = (char**) realloc(hP->nameV, size * sizeof(char*));
+    char** v    = (char**) corRealloc(hP->nameV, size * sizeof(char*));
 
     if (v == NULL)
       return NULL;
@@ -99,7 +100,7 @@ static const char* intern(CorDbHistory* hP, const char* name)
     hP->namesSize = size;
   }
 
-  char* copyP = strdup(name);
+  char* copyP = corStrdup(name);
 
   if (copyP == NULL)
     return NULL;
@@ -169,11 +170,11 @@ CorDbHistEntity* corDbHistoryEntity(CorDbHistory* hP, const char* entityId, cons
   if (((hP->byId == NULL) || (hP->count >= hP->slots * 2)) && (tableGrow(hP) == false))
     return NULL;
 
-  eP = (CorDbHistEntity*) calloc(1, sizeof(CorDbHistEntity));
+  eP = (CorDbHistEntity*) corCalloc(1, sizeof(CorDbHistEntity));
   if (eP == NULL)
     return NULL;
 
-  eP->id = strdup(entityId);
+  eP->id = corStrdup(entityId);
   if (eP->id == NULL)
   {
     free(eP);
@@ -256,7 +257,7 @@ bool corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
     const char* end = strchr(p, '\n');
     int         len = (end != NULL) ? (int) (end - p) : (int) strlen(p);
     char        buf[1024];
-    char*       name = (len < (int) sizeof(buf)) ? buf : (char*) malloc(len + 1);
+    char*       name = (len < (int) sizeof(buf)) ? buf : (char*) corMalloc(len + 1);
 
     if (name == NULL)
       ok = false;
@@ -278,7 +279,7 @@ bool corDbHistoryEntityTypes(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
         if (eP->typeN == eP->typeSize)
         {
           int          size = (eP->typeSize == 0) ? 2 : eP->typeSize * 2;
-          const char** v    = (const char**) realloc(eP->typeV, size * sizeof(char*));
+          const char** v    = (const char**) corRealloc(eP->typeV, size * sizeof(char*));
 
           if (v != NULL)
           {
@@ -339,7 +340,7 @@ static CorDbHistAttr* attrOf(CorDbHistory* hP, CorDbHistEntity* eP, const char* 
       return walkP;
   }
 
-  CorDbHistAttr* aP = (CorDbHistAttr*) calloc(1, sizeof(CorDbHistAttr));
+  CorDbHistAttr* aP = (CorDbHistAttr*) corCalloc(1, sizeof(CorDbHistAttr));
 
   if (aP == NULL)
     return NULL;
@@ -372,7 +373,7 @@ static char* arenaCopy(CorDbHistory* hP, const void* src, size_t len)
   {
     size_t size = (len > 1024 * 1024) ? len : 1024 * 1024;
 
-    cP = (CorDbHistChunk*) malloc(sizeof(CorDbHistChunk) + size);
+    cP = (CorDbHistChunk*) corMalloc(sizeof(CorDbHistChunk) + size);
     if (cP == NULL)
       return NULL;
 
@@ -457,7 +458,7 @@ static CorBinBuffer* scratchGet(void)
 
   if (bP == NULL)
   {
-    bP = (CorBinBuffer*) calloc(1, sizeof(CorBinBuffer));
+    bP = (CorBinBuffer*) corCalloc(1, sizeof(CorBinBuffer));
     if ((bP != NULL) && (pthread_setspecific(scratchKey, bP) != 0))
     {
       free(bP);
@@ -480,7 +481,7 @@ static bool encodeExact(CorNode* treeP, char** bodyPP, int* lenP)
   if (corTreeBinEncode(treeP, &ldBinCodec, NULL, scratchP) == false)
     return false;
 
-  char* bodyP = (char*) malloc(scratchP->len);
+  char* bodyP = (char*) corMalloc(scratchP->len);
 
   if (bodyP == NULL)
     return false;
@@ -671,12 +672,12 @@ CorDbInstance* corDbHistoryRecordAdd(CorDbHistory* hP, CorDbHistEntity* eP, CorD
 
     if (aP->instanceV == aP->inlineV)                // out of the inline ones: the first array
     {
-      v = (CorDbInstance*) malloc(size * sizeof(CorDbInstance));
+      v = (CorDbInstance*) corMalloc(size * sizeof(CorDbInstance));
       if (v != NULL)
         memcpy(v, aP->inlineV, aP->instances * sizeof(CorDbInstance));
     }
     else
-      v = (CorDbInstance*) realloc(aP->instanceV, size * sizeof(CorDbInstance));
+      v = (CorDbInstance*) corRealloc(aP->instanceV, size * sizeof(CorDbInstance));
 
     if (v == NULL)
       return NULL;
@@ -738,7 +739,7 @@ bool corDbHistoryEntityEventApply(CorDbHistEntity* eP, const char* entityOp, uin
   if (eP->lifeN == eP->lifeSize)
   {
     int            size  = (eP->lifeSize == 0) ? 2 : eP->lifeSize * 2;
-    CorDbHistLife* lifeV = (CorDbHistLife*) realloc(eP->lifeV, size * sizeof(CorDbHistLife));
+    CorDbHistLife* lifeV = (CorDbHistLife*) corRealloc(eP->lifeV, size * sizeof(CorDbHistLife));
 
     if (lifeV != NULL)
     {

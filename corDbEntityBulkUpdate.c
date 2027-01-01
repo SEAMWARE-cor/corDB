@@ -15,6 +15,7 @@
 #include <stdlib.h>                                      // malloc, free
 #include <string.h>                                      // strcmp
 
+#include "corBase/corMemory.h"                           // corMalloc
 #include "corLog/corLog.h"                               // COR_E
 #include "corAlloc/corAlloc.h"                        // corAlloc
 #include "corTree/CorNode.h"                             // CorNode
@@ -59,7 +60,7 @@ int corDbEntityBulkUpdate(Tenant* tenantP, CorNode* entitiesArr, int* resultsV)
   for (CorNode* inP = entitiesArr->value.head; inP != NULL; inP = inP->next)
     ++count;
 
-  CorNode** cloneV = (count > 0) ? (CorNode**) malloc(count * sizeof(CorNode*)) : NULL;
+  CorNode** cloneV = (count > 0) ? (CorNode**) corMalloc(count * sizeof(CorNode*)) : NULL;
   CorNode** origV  = (count > 0) ? (CorNode**) corAlloc(&corRest.kalloc, count * sizeof(CorNode*)) : NULL;
 
   if ((count > 0) && ((cloneV == NULL) || (origV == NULL)))

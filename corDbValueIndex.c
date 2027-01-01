@@ -26,6 +26,7 @@
 #include <stdlib.h>                                  // malloc, calloc, free, qsort, strtod
 #include <string.h>                                  // strcmp, strdup, strlen
 
+#include "corBase/corMemory.h"                       // corMalloc, corCalloc, corStrdup
 #include "corAlloc/corAlloc.h"                       // corAlloc
 #include "corTree/CorNode.h"                         // CorNode
 #include "corTree/corTreeLookup.h"                   // corTreeLookup
@@ -244,7 +245,7 @@ static VxEntry* listInsert(CorDbValueIndex* vxP, int declIx, const VxKey* kP, Vx
   }
 
   size_t   size = sizeof(VxEntry) + levels * sizeof(VxEntry*);
-  VxEntry* eP   = (VxEntry*) malloc(size);
+  VxEntry* eP   = (VxEntry*) corMalloc(size);
 
   if (eP == NULL)
     return NULL;
@@ -260,7 +261,7 @@ static VxEntry* listInsert(CorDbValueIndex* vxP, int declIx, const VxKey* kP, Vx
 
   if (kP->kind == KIND_STRING)
   {
-    eP->s = strdup(kP->s);
+    eP->s = corStrdup(kP->s);
 
     if (eP->s == NULL)
     {
@@ -392,7 +393,7 @@ static void mapGrow(CorDbValueIndex* vxP)
     return;
 
   unsigned int  buckets = (vxP->mapMask + 1) * MAP_GROWTH;
-  VxEntity**    newP    = (VxEntity**) calloc(buckets, sizeof(VxEntity*));
+  VxEntity**    newP    = (VxEntity**) corCalloc(buckets, sizeof(VxEntity*));
 
   if (newP == NULL)
     return;                                          // longer chains; slower, not wrong
@@ -465,7 +466,7 @@ static VxEntity* entityAlloc(CorDbValueIndex* vxP)
   {
     if ((vxP->blocks == NULL) || (vxP->blockUsed == ENTITY_BLOCK))
     {
-      EntityBlock* blockP = (EntityBlock*) malloc(sizeof(EntityBlock));
+      EntityBlock* blockP = (EntityBlock*) corMalloc(sizeof(EntityBlock));
 
       if (blockP == NULL)
         return NULL;
@@ -941,16 +942,16 @@ static void indexFree(CorDbValueIndex* vxP)
 //
 static CorDbValueIndex* indexBuild(CorDbStore* storeP, Tenant* tenantP)
 {
-  CorDbValueIndex* vxP = (CorDbValueIndex*) calloc(1, sizeof(CorDbValueIndex));
+  CorDbValueIndex* vxP = (CorDbValueIndex*) corCalloc(1, sizeof(CorDbValueIndex));
 
   if (vxP == NULL)
     return NULL;
 
   int              declMax = corDbIndexesMax();
-  CorDbIndexDecl*  declV   = (CorDbIndexDecl*) calloc(declMax, sizeof(CorDbIndexDecl));
+  CorDbIndexDecl*  declV   = (CorDbIndexDecl*) corCalloc(declMax, sizeof(CorDbIndexDecl));
 
   vxP->rand  = 0x9e3779b97f4a7c15ull;
-  vxP->declV = (VxDecl*) calloc(declMax, sizeof(VxDecl));
+  vxP->declV = (VxDecl*) corCalloc(declMax, sizeof(VxDecl));
 
   int declN = (declV != NULL) ? corDbIndexesCovering(tenantP, declV, declMax) : -1;
 
@@ -969,7 +970,7 @@ static CorDbValueIndex* indexBuild(CorDbStore* storeP, Tenant* tenantP)
   for (int ix = 0; ix < declN; ix++)
   {
     vxP->declV[ix].decl  = declV[ix];
-    vxP->declV[ix].headP = (VxEntry*) calloc(1, sizeof(VxEntry) + LEVELS * sizeof(VxEntry*));
+    vxP->declV[ix].headP = (VxEntry*) corCalloc(1, sizeof(VxEntry) + LEVELS * sizeof(VxEntry*));
     vxP->declN           = ix + 1;
 
     if (vxP->declV[ix].headP == NULL)
@@ -999,7 +1000,7 @@ static CorDbValueIndex* indexBuild(CorDbStore* storeP, Tenant* tenantP)
   while (n > (int) buckets * MAP_LOAD)
     buckets *= MAP_GROWTH;
 
-  vxP->map     = (VxEntity**) calloc(buckets, sizeof(VxEntity*));
+  vxP->map     = (VxEntity**) corCalloc(buckets, sizeof(VxEntity*));
   vxP->mapMask = buckets - 1;
 
   if (vxP->map == NULL)

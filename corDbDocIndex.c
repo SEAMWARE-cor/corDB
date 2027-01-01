@@ -9,6 +9,7 @@
 #include <stdlib.h>                                   // calloc, free
 #include <string.h>                                   // strcmp
 
+#include "corBase/corMemory.h"                        // corCalloc
 #include "corHash/corHash.h"                          // CorHashTable, corHash*
 #include "corTree/CorNode.h"                          // CorNode
 #include "corTree/corTreeFree.h"                      // corTreeFree
@@ -176,7 +177,7 @@ static CorDbDocIndex* build(CorDbStore* storeP, CorNode* collP)
   while (n > slots * DOC_INDEX_LOAD)
     slots *= DOC_INDEX_GROWTH;
 
-  CorDbDocIndex* ixP = (CorDbDocIndex*) calloc(1, sizeof(CorDbDocIndex));
+  CorDbDocIndex* ixP = (CorDbDocIndex*) corCalloc(1, sizeof(CorDbDocIndex));
 
   if (ixP == NULL)
     return NULL;
